@@ -1,0 +1,6 @@
+node_modules/
+.env*
+*.key
+*口令*.txt
+*.log
+*.zip
