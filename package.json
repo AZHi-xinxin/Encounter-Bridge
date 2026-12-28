@@ -1,14 +1,15 @@
 {
   "name": "encounter-text-buddy",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "《相遇》文字同游 · stdio MCP、终端蓝方和本机唤醒桥",
+  "description": "《相遇》文字同游 · 本机与远程 MCP、终端蓝方和四档唤醒",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "setup": "playwright install chromium --only-shell",
-    "test": "node tests/bridge-public.cjs"
+    "test": "node tests/bridge-public.cjs && node tests/tool-contract.cjs && node tests/remote-server.cjs && node tests/remote-mode.cjs && node tests/remote-wake.cjs",
+    "test:capacity": "node tests/relay-capacity.cjs"
   },
   "dependencies": {
     "playwright": "1.64.1"

@@ -3,7 +3,7 @@
 
 const { parseArgs } = require('node:util');
 const { createInterface } = require('node:readline');
-const help = 'node companion.cjs (--room 123456 [--bell] [--keep] | --solo) [--cloud | --url http://127.0.0.1:18841/]';
+const help = 'node companion.cjs ((--create [--no-keep] | --room 123456 [--keep | --no-keep]) [--bell] | --solo) [--cloud | --url http://127.0.0.1:18841/]';
 const {commands,Notice,parse,onPage,listenForPartner,pollBell}=require('./web/companion-controls.js');
 const cloudURL='https://consult.azhi-xinxin.cn/encounter/';
 const validURL=value=>value===cloudURL||/^http:\/\/(?:127\.0\.0\.1|localhost)(?::[1-9]\d{0,4})?\/?$/.test(value)&&URL.canParse(value);
@@ -12,16 +12,19 @@ function options(args) {
   let flags;
   try {
     ({values: flags} = parseArgs({args, options:{
-      room:{type:'string'}, solo:{type:'boolean'}, help:{type:'boolean'},bell:{type:'boolean'},keep:{type:'boolean'},
-      cloud:{type:'boolean'},url:{type:'string'}
+      room:{type:'string'}, create:{type:'boolean'}, solo:{type:'boolean'}, help:{type:'boolean'},bell:{type:'boolean'},keep:{type:'boolean'},
+      cloud:{type:'boolean'},url:{type:'string'},'no-keep':{type:'boolean'}
     }}));
   } catch { throw new Notice(help); }
   if (flags.help) return flags;
+  if (flags['no-keep']&&(!(flags.create||flags.room)||flags.keep))throw new Notice(help);
+  if (flags.create)flags.keep=!flags['no-keep'];
   if (flags.cloud && flags.url && flags.url!==cloudURL) throw new Notice(help);
   flags.url ??= flags.cloud ? cloudURL : 'http://127.0.0.1:18841/';
   if (flags.solo && flags.keep) throw new Notice('用 --room 指定要留票的小屋。');
   if (flags.solo && flags.bell) throw new Notice('用 --room 指定一起玩的双人房。');
-  if (flags.solo ? flags.room !== undefined : !/^\d{6}$/.test(flags.room ?? '')) throw new Notice(help);
+  if ([flags.solo,flags.create,flags.room!==undefined].filter(Boolean).length!==1||
+      flags.room!==undefined&&!/^\d{6}$/.test(flags.room)) throw new Notice(help);
   if(!validURL(flags.url))throw new Notice('请选择本机小屋或 '+cloudURL);
   return flags;
 }
@@ -31,6 +34,7 @@ async function settle(page) {
   await page.waitForTimeout(180);
   // 跨区赴约会连续步行数分钟，已经上路就交还控制权。到店会有新的停步事件。
   if(await page.evaluate(()=>{
+    if(window.Footsteps?.following())return true;
     const a=window.Roam?.pin();
     return (a?.invited||a?.guest)&&(a.map!==p.map||a.zone!==p.zone)&&!modal.open&&
       (shift||(p.zone?Roam.walking():moving||route.length>0))
@@ -58,7 +62,7 @@ async function trialPass(){
   return value;
 }
 
-async function openGame(browser, flags, persistent=null) {
+async function openGame(browser, flags, persistent=null, onCreate=null) {
   if(!validURL(flags.url))throw new Notice('请选择本机小屋或 '+cloudURL);
   const url = new URL(flags.url),cloud=flags.url===cloudURL;
   const pass=cloud?await trialPass():null;
@@ -86,23 +90,41 @@ async function openGame(browser, flags, persistent=null) {
     if(response?.status()===401)throw new Notice('验收令无效，请核对后再入座。');
     if(!response?.ok())throw new Notice('暂时未能核对验收令，请稍后再试。');
   }
+  // 源站脚本初始化时就会清理过期的普通票，保留旧版本地蓝方票以便向服务端核实。
+  if(persistent&&flags.room)await context.addInitScript(()=>{window.returnByTicket=true});
   const page = await context.newPage();
   const response = await page.goto(url.href,{timeout:cloud?60000:12000,waitUntil:'domcontentloaded'});
   if (!response?.ok() || !await page.evaluate(() =>
     typeof moveTo === 'function' && typeof visible === 'function' && typeof joinRoom === 'function' && !!document.querySelector('#you')))
     throw new Notice(cloud&&!pass?'请将 ENCOUNTER_PASS_FILE 指向存有十位试玩口令的文本文件。':'请检查小屋地址和游戏页面。');
+  if (flags.solo && await page.isVisible?.('#startSolo')) await page.click('#startSolo');
   if (!flags.solo) {
     await page.evaluate(listenForPartner);
-    const status = await page.evaluate(async ({code,keep}) => {
+    const status = await page.evaluate(async ({code,keep,create,resumeOnly}) => {
       if (typeof joinRoom !== 'function') return '游戏尚未开放入房。';
       try {
+        if(create){
+          const {room,token,seed,humanCode,durable}=await api('create',{as:'blue'});
+          if(typeof room!=='string'||!/^\d{6}$/.test(room)||typeof token!=='string'||token.length<20||
+             !Number.isSafeInteger(seed)||typeof humanCode!=='string'||!/^\d{12}$/.test(humanCode))
+            return '小屋还未返回人类码。请让搭档创建小屋，凭六位门牌入座。';
+          if(keep)window.returnByTicket=true;
+          // 只把蓝方座位放进游戏。人类码随首帧返回，不写进回程票。
+          restart(newGame(seed,1,{room,token,seed,...(durable===true?{durable:true,rev:0}:{})}));
+          if(keep&&!Ticket.stamp(S,true))return '放不下这张回程票。';
+          sync();wishPage();
+          for(let i=0;i<120&&!lastGood&&!S.net.closed;i++)await new Promise(r=>setTimeout(r,50));
+          if(!lastGood||S.net.closed)return '小屋暂时没接通，请稍后再试。';
+          return {room,humanCode,seed}
+        }
         if(keep){
           window.returnByTicket=true;
-          if(Ticket.resumeBlue(code)){
+          if(await (Ticket.restoreBlue?.(code)??Ticket.resumeBlue(code))){
             if(S.net?.room!==code||S.role!==1)return '原来的座位还在旅行，稍后再来。';
             for(let i=0;i<120&&!lastGood&&!S.net.closed;i++)await new Promise(r=>setTimeout(r,50));
             return S.net.closed?'原来的小屋已经散场。':lastGood?'':'小屋暂时没接通。';
           }
+          if(resumeOnly)return '请用创建这局时保留的蓝方回程票接回。';
         }
         if(await joinRoom(code)!==true)return '入房未完成。';
         if(keep&&!Ticket.stamp(S,true))return '放不下这张回程票。';
@@ -111,22 +133,25 @@ async function openGame(browser, flags, persistent=null) {
         // 小屋仅有这两种可直接展示的入座失败原因。
         if (e.message?.includes('已经到齐')) return '两位旅人已经到齐了。';
         if (e.message?.includes('房间已散场')) return '房间已散场，请核对房号或重新邀请。';
-        return '入房失败，请确认房号与小屋状态。';
+        return create?'创建小屋失败，请检查同游服务。':'入房失败，请确认房号与小屋状态。';
       }
-    },{code:flags.room,keep:!!persistent&&flags.keep});
-    if (status) throw new Notice(status);
+    },{code:flags.room,keep:!!persistent&&flags.keep,create:flags.create,resumeOnly:flags.resumeOnly});
+    if (typeof status==='string'&&status) throw new Notice(status);
+    if (flags.create) onCreate?.(status);
   }
   await settle(page);
   return page;
 }
 
 // 打开面板的首帧透明。在面板真正可读后，采集按钮与正文。
-async function observe(page, takeEvents=false) {
+async function observe(page, takeEvents=false, requested=true) {
   await page.waitForFunction(() => {
     const open=document.querySelector('#panel[open]');
     return !open || open.checkVisibility({opacityProperty:true, visibilityProperty:true});
   },null,{timeout:5500});
-  return page.evaluate(onPage,{cmd:'看',takeEvents});
+  // 跟随途中只在主动查看或停止跟随后领取路记。
+  const readTrail=requested||await page.evaluate(()=>!window.Footsteps?.following());
+  return page.evaluate(onPage,{cmd:'看',takeEvents,readTrail});
 }
 async function savePaper(page, label) {
   const portrait=label==='保存街坊合影',card=label==='保存街号小卡',night=label==='保存夜游卡';
@@ -165,7 +190,8 @@ async function execute(page, input) {
     else if (instruction.cmd === '等动静') {
       if (instruction.ms>0) {
         try {
-          const handle=await page.waitForFunction(()=>window.encounterInbox?.ready()!==false,
+          const handle=await page.waitForFunction(()=>window.Footsteps?.following()
+            ?window.encounterInbox?.hasSignal()!==false:window.encounterInbox?.ready()!==false,
             null,{timeout:instruction.ms,polling:80});
           await handle.dispose();
         } catch(err) { if(err.name!=='TimeoutError')throw err; }
@@ -183,11 +209,11 @@ async function execute(page, input) {
     message = err instanceof Notice ? err.message : '操作未完成，请查看当前画面。';
   }
   const takeEvents=!message && instruction?.cmd==='等动静';
-  const output = {ok:!message,...await observe(page,takeEvents)};
+  const output = {ok:!message,...await observe(page,takeEvents,instruction?.cmd==='看')};
   if(saved)output[instruction.text==='保存街号小卡'?'街号文件':instruction.text==='保存街坊合影'?'合影文件':'印册文件']=saved;
   if(takeEvents && !output.动静){output.ok=false;message='请在双人小屋入座后等动静。'}
   if (message) output.说明 = message;
-  if (instruction?.cmd === '帮助') output.指令 = commands;
+  if (instruction?.cmd === '帮助') output.指令 = commands+'、查号';
   return output;
 }
 
@@ -216,9 +242,58 @@ function send(value) {
   process.stdout.write(line + '\n');
 }
 
+// 创建前还没有门牌。先开独立的浏览器目录，留票后只登记目录名。
+// 老版本直接按六位门牌存放的蓝方档仍从原处读取。
+function ticketProfile(flags) {
+  if(flags.solo||flags['no-keep'])return null;
+  const path=require('node:path'),fs=require('node:fs');
+  const base=process.env.XDG_STATE_HOME||path.join(require('node:os').homedir(),'.local','state');
+  const url=new URL(flags.url);
+  const host=path.join(base,'axu-encounter-buddy',url.hostname+'-'+(url.port||(flags.url===cloudURL?443:80)));
+  const pointer=room=>path.join(host,room+'.blue');
+  // 指定旧门牌就用该门牌的原票。无档的普通邀请仍由 --keep 决定是否留票。
+  if(!flags.create&&!flags.keep&&!fs.existsSync(pointer(flags.room))&&!fs.existsSync(path.join(host,flags.room)))return null;
+  fs.mkdirSync(host,{recursive:true,mode:0o700});
+  if(flags.create){
+    const dir=fs.mkdtempSync(path.join(host,'blue-'));
+    let linked=false;
+    return {dir,link(room){
+      const tmp=dir+'.tmp';
+      fs.writeFileSync(tmp,path.basename(dir),{flag:'wx',mode:0o600});
+      fs.renameSync(tmp,pointer(room));linked=true
+    },discard(){if(!linked)fs.rmSync(dir,{recursive:true,force:true})}}
+  }
+  let profile=flags.room;
+  if(fs.existsSync(pointer(flags.room))){
+    profile=fs.readFileSync(pointer(flags.room),'utf8');
+    if(!/^blue-[A-Za-z0-9]{6}$/.test(profile)||!fs.existsSync(path.join(host,profile)))
+      throw new Notice('找不到这个门牌的蓝方回程票，请检查本机留票目录。');
+  }
+  const dir=path.join(host,profile);
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  return {dir,resumeOnly:profile!==flags.room}
+}
+
+// 只给当前进程成功入座的蓝方查号。邀请与浏览器回程票独立，保存在本机私有目录。
+async function lookup(page,created,profile){
+  const seat=await page.evaluate(()=>{
+    if(S.role!==1||!S.net||S.net.closed||!lastGood)return null;
+    return {room:S.net.room,seed:S.net.seed,kept:!!Ticket.has()}
+  });
+  if(!seat)return {ok:false,说明:'请先接回蓝方座位。'};
+  let record=created;
+  if(!record&&profile?.resumeOnly&&seat.kept){
+    try{record=JSON.parse(require('node:fs').readFileSync(profile.dir+'.invite','utf8'))}catch{}
+  }
+  if(record?.room===seat.room&&record.seed===seat.seed&&Number.isSafeInteger(seat.seed)&&
+     typeof record.humanCode==='string'&&/^\d{12}$/.test(record.humanCode))
+    return {ok:true,门牌:seat.room,人类码:record.humanCode,说明:'请把 12 位人类码私发给搭档本人。'};
+  return {ok:true,门牌:seat.room,说明:'人类码可在原来的橙方设备打开双人房查看。'}
+}
+
 async function main() {
   const flags = options(process.argv.slice(2));
-  if (flags.help) return send({用法:help,指令:commands});
+  if (flags.help) return send({用法:help,指令:commands+'、查号'});
   let chromium;
   try {
     ({chromium} = require('playwright'));
@@ -230,36 +305,45 @@ async function main() {
     '--no-proxy-server','--mute-audio',
     ...(flags.url===cloudURL?[]:['--host-resolver-rules=MAP localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'])
   ]};
-  let browser;
-  if(flags.keep){
-    const path=require('node:path'),fs=require('node:fs');
-    const base=process.env.XDG_STATE_HOME||path.join(require('node:os').homedir(),'.local','state');
-    const url=new URL(flags.url);
-    const dir=path.join(base,'axu-encounter-buddy',url.hostname+'-'+(url.port||(flags.url===cloudURL?443:80)),flags.room);
-    fs.mkdirSync(dir,{recursive:true,mode:0o700});
-    browser=await chromium.launchPersistentContext(dir,{...launch,viewport:{width:1600,height:900},
-      serviceWorkers:'block', locale:'zh-CN',acceptDownloads:false});
-  }else browser=await chromium.launch(launch);
-  let input,unsubscribe;
-  const finish = () => { input?.close(); void browser.close(); };
+  const profile=ticketProfile(flags);
+  flags.keep=!!profile;
+  flags.resumeOnly=!!profile?.resumeOnly;
+  let input,unsubscribe,browser,invitation,created;
+  const finish = () => { input?.close(); void browser?.close(); };
   process.once('SIGTERM',finish);
   process.once('SIGINT',finish);
   try {
-    const page = await openGame(browser,flags,flags.keep?browser:null);
-    send({ok:true,身份:flags.solo?'单人试玩':'蓝方',...await observe(page)});
+    browser=profile?await chromium.launchPersistentContext(profile.dir,{...launch,viewport:{width:1600,height:900},
+      serviceWorkers:'block', locale:'zh-CN',acceptDownloads:false}):await chromium.launch(launch);
+    const page = await openGame(browser,flags,profile?browser:null,({room,humanCode,seed})=>{
+      profile?.link(room);
+      created={room,humanCode,seed};
+      invitation={人类码:humanCode,说明:'你已坐在蓝方。只把 12 位人类码私发给搭档本人，请对方在电脑或手机打开同一游戏，点「双人同游」，填人类码后点「接上旅程」入座橙方。换设备时用同一个码同步进度。忘记号码时，单独用「查号」。'};
+      if(profile){
+        invitation.门牌=room;
+        try{require('node:fs').writeFileSync(profile.dir+'.invite',JSON.stringify(created),{flag:'wx',mode:0o600})}
+        catch{invitation.说明+='本机邀请未存好，请先保存这份号码。'}
+      }
+    });
+    send({ok:true,身份:flags.solo?'单人试玩':'蓝方',...await observe(page),
+      ...(profile?.resumeOnly?{门牌:flags.room}:{}),...invitation});
+    invitation=null;
     if(flags.bell)unsubscribe=subscribe(page,send);
     input = createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false});
     for await (const line of input) {
       if (!line.trim()) continue;
-      const result = await execute(page,line);
+      const result = line.trim()==='查号'?await lookup(page,created,profile):await execute(page,line);
       if(result.状态==='已退出')unsubscribe?.();
       send(result);
       if (result.状态 === '已退出') break;
     }
   } finally {
     unsubscribe?.();input?.close();
-    if(flags.keep)for(const p of browser.pages())await p.evaluate(()=>window.dispatchEvent(new Event('pagehide'))).catch(()=>{});
-    await browser.close();
+    if(profile&&browser)for(const p of browser.pages())await p.evaluate(async()=>{
+      if(window.Travel?.saving?.(S))await Promise.race([Travel.flush(),new Promise(r=>setTimeout(r,600))]);
+      window.dispatchEvent(new Event('pagehide'))
+    }).catch(()=>{});
+    await browser?.close();profile?.discard?.();
   }
 }
 

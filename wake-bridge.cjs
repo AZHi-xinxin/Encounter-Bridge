@@ -9,26 +9,39 @@ const {parseArgs}=require('node:util');
 const {spawn}=require('node:child_process');
 const {createInterface}=require('node:readline');
 
-const help='node wake-bridge.cjs [--cloud | --port 18841] [--room 123456 [--keep]] [--callback-port 18843]\n'+
+const help='node wake-bridge.cjs [--cloud | --port 18841] [--create [--no-keep] | --room 123456 [--keep | --no-keep]] [--callback-port 18843] [--mode silent|follow|light|free]\n'+
+ '档位也可用 ENCOUNTER_MODE 指定。silent 静默，follow 只收呼唤和协作，light 轻量，free 自由。\n'+
  '用 ENCOUNTER_WAKE_KEY_FILE 指定独立密钥文件，首次运行 node wake-bridge.cjs --make-key。';
-const priority=new Set(['海螺','新对白','邀约','被钓起','协作','搭档回来']);
+const modes=['silent','follow','light','free'];
+const priority=new Set(['海螺','新对白','邀约','被钓起','协作','搭档回来','敲门','婚礼']);
 const allowed=new Set([...priority,'搭档换区','搭档赶路','搭档见闻','搭档出发','搭档停步','搭档继续','看见','靠近']);
-function names(raw){return Array.isArray(raw)?[...new Set(raw.filter(n=>allowed.has(n)))]:[]}
-function options(args){
- const f=parseArgs({args,options:{cloud:{type:'boolean'},port:{type:'string'},room:{type:'string'},
-  keep:{type:'boolean'},bell:{type:'boolean'},'callback-port':{type:'string'},'make-key':{type:'boolean'},help:{type:'boolean'}}}).values;
+const follow=new Set(['海螺','新对白','邀约','被钓起','协作','合鸣','相认','来信','留言','敲门','传话','搭档发话','婚礼']);
+const active=new Set([...allowed,...follow,'打招呼']);
+function names(raw,mode){
+ if(mode==='silent'||!Array.isArray(raw))return [];
+ const list=mode==='follow'?follow:mode?active:allowed;
+ return [...new Set(raw.filter(n=>list.has(n)))]
+}
+function options(args,env=process.env){
+ const f=parseArgs({args,options:{mode:{type:'string'},cloud:{type:'boolean'},port:{type:'string'},room:{type:'string'},create:{type:'boolean'},
+  keep:{type:'boolean'},'no-keep':{type:'boolean'},bell:{type:'boolean'},'callback-port':{type:'string'},'make-key':{type:'boolean'},help:{type:'boolean'}}}).values;
  if(f.help)return {help:true};
+ f.mode??=env.ENCOUNTER_MODE;
  if(f['make-key']&&args.length===1)return {make:true};
  const port=p=>p===undefined||/^[1-9]\d{0,4}$/.test(p)&&Number(p)<=65535;
- if(f['make-key']||!port(f.port)||!port(f['callback-port'])||f.cloud&&f.port||f.keep&&!f.room||
+ if(f.mode!==undefined&&!modes.includes(f.mode)||f['make-key']||f['no-keep']&&(!(f.create||f.room)||f.keep)||!port(f.port)||!port(f['callback-port'])||f.cloud&&f.port||f.keep&&!f.room&&!f.create||f.create&&f.room||
    f.room!==undefined&&!/^\d{6}$/.test(f.room))throw Error();
- const cli=!!f.room;
- const child=[cli?'companion.cjs':'文字同游.cjs','--bell'];
+ const cli=!!(f.room||f.create);
+ const child=[cli?'companion.cjs':'文字同游.cjs'];
+ if(f.mode!=='silent')child.push('--bell');
+ if(!cli&&f.mode)child.push('--mode',f.mode);
  if(f.cloud)child.push('--cloud');
  if(f.port)child.push(...(cli?['--url','http://127.0.0.1:'+f.port+'/']:['--port',f.port]));
- if(cli)child.push('--room',f.room);
+ if(f.create)child.push('--create');
+ else if(f.room)child.push('--room',f.room);
  if(f.keep)child.push('--keep');
- return {cli,child,port:Number(f['callback-port']||0)}
+ if(f['no-keep'])child.push('--no-keep');
+ return {cli,child,port:f.mode==='silent'?0:Number(f['callback-port']||0),mode:f.mode}
 }
 function keyFile(file,create=false){
  if(create)fs.writeFileSync(file,randomBytes(32).toString('base64url')+'\n',{flag:'wx',mode:0o600});
@@ -65,58 +78,99 @@ function notify(port,key,events,report){
  return ()=>finish(true)
 }
 
-// 合并窗口从第一声算起。已被工具取走的动静不再启动新一轮。
+// 同一事件只留最新一声，队列中的动静最多保留 30 秒。
+const maxAge=30000;
 class Bell {
- constructor(send,clock={now:()=>performance.now(),setTimeout,clearTimeout}){
-  this.send=send;this.clock=clock;this.pending=new Set();this.clear()
+ constructor(send,clock={now:()=>performance.now(),setTimeout,clearTimeout},mode){
+  this.send=send;this.clock=clock;this.mode=mode;this.pending=new Map();this.clear()
  }
  clear(){
   this.clock.clearTimeout(this.timer);
-  this.cancel?.();this.cancel=null;
+  if(typeof this.cancel==='function')this.cancel();
+  this.cancel=null;
   this.pending.clear();this.last=-Infinity;this.sequence=0
  }
- add(events,seq){
-  if(Number.isSafeInteger(seq)&&seq>0){
-   if(seq<=this.sequence)return;
+ prune(){
+  const cutoff=this.clock.now()-maxAge;
+  for(const [name,row] of this.pending)if(row.at<=cutoff)this.pending.delete(name)
+ }
+ add(events,seq,partner){
+  if(seq!==undefined){
+   if(!Number.isSafeInteger(seq)||seq<=this.sequence)return;
    this.sequence=seq
   }
-  if(!this.pending.size)this.first=this.clock.now();
-  for(const event of names(events))this.pending.add(event);
+  const keep=names(events,this.mode);
+  if(!keep.length)return;
+  this.prune();
+  const at=this.clock.now();
+  if(!this.pending.size)this.first=at;
+  for(const name of keep)this.pending.set(name,{seq,at,partner});
   this.plan()
  }
- observed(data){
-  if(!data?.ok)return;
-  if(data.状态==='已离座'||data.状态==='已退出'||data.身份==='蓝方')return this.clear();
-  if(!this.pending.size)return;
-  for(const row of [data,...(Array.isArray(data.步骤)?data.步骤:[])])
-   for(const name of names(row?.动静))this.pending.delete(name);
+ // 远程游标表示这一批及更早的动静都已被工具查看。
+ observedThrough(seq){
+  if(!Number.isSafeInteger(seq)||seq<=0)return;
+  this.sequence=Math.max(seq,this.sequence);
+  for(const [name,row] of this.pending)if(row.seq<=seq)this.pending.delete(name);
+  this.plan()
+ }
+ observed(data,cli=false){
+  if(data?.ok&&(data.状态==='已离座'||data.状态==='已退出'||data.身份==='蓝方'))return this.clear();
+  if(!data||typeof data.ok!=='boolean')return;
+  const steps=Array.isArray(data.步骤)?data.步骤:[];
+  for(const row of [...steps,...(data.ok?[data]:[])]){
+   if(row?.成功===false)continue;
+   // 终端手动「等动静」与门铃各自计数。MCP 订阅回执沿用门铃序号。
+   const seq=!cli&&Number.isSafeInteger(row?.批次)&&row.批次>0?row.批次:0;
+   const seen=names(row?.动静,this.mode);
+   if(seq&&seen.length)this.sequence=Math.max(this.sequence,seq);
+   for(const name of seen){
+    const pending=this.pending.get(name);
+    if(pending&&(!seq||!pending.seq||pending.seq<=seq))this.pending.delete(name)
+   }
+  }
   this.plan()
  }
  plan(){
   const c=this.clock;
   c.clearTimeout(this.timer);
+  this.prune();
   if(!this.pending.size)return;
-  const cooldown=[...this.pending].some(n=>priority.has(n))?15000:60000;
-  const at=Math.max(this.first+1300,this.last+cooldown);
+  const urgent=[...this.pending.keys()].some(n=>priority.has(n)||follow.has(n)||n==='打招呼');
+  const at=Math.max(this.first+1300,this.last+(urgent?15000:60000));
   this.timer=c.setTimeout(()=>{
-   const events=[...this.pending];
-   this.pending.clear();this.last=c.now();this.cancel=this.send(events)
+   this.prune();
+   if(!this.pending.size)return;
+   const events=[...this.pending.keys()];
+   const latest=[...this.pending.values()].reduce((a,b)=>a.at>b.at||a.at===b.at&&a.seq>b.seq?a:b);
+   this.pending.clear();this.last=c.now();this.cancel=this.send(events,latest.seq,latest.partner)
   },Math.max(0,at-c.now()))
  }
 }
+// 返回 true 表示这行是门铃，待合并后统一转发。原工具回执逐行透传。
 function observe(line,cli,bell){
  let msg;
  try{msg=JSON.parse(line)}catch{return}
  if(cli){
-  if(msg?.类型==='动静')bell.add(msg.动静,msg.序号);
-  else bell.observed(msg);
+  if(msg?.类型==='动静'){bell.add(msg.动静,msg.序号,msg.搭档);return true}
+  bell.observed(msg,true);
   return
  }
  if(msg?.jsonrpc!=='2.0')return;
- if(msg.method==='notifications/encounter/bell'&&!Object.hasOwn(msg,'id'))return bell.add(msg.params?.events);
- if(msg.result?.structuredContent)return bell.observed(msg.result.structuredContent);
+ if(msg.method==='notifications/encounter/bell'&&!Object.hasOwn(msg,'id')){
+  bell.add(msg.params?.events,msg.params?.seq);return true
+ }
+ if(msg.result?.structuredContent){bell.observed(msg.result.structuredContent);return}
  const text=msg.result?.content?.[0]?.text;
  if(typeof text==='string'){try{bell.observed(JSON.parse(text))}catch{}}
+}
+function localSender({cli,port},key,write){
+ return (events,seq,partner)=>{
+  const msg=cli?{类型:'动静',序号:seq,动静:events,搭档:partner}:
+   {jsonrpc:'2.0',method:'notifications/encounter/bell',params:{events,seq}};
+  write(JSON.stringify(msg));
+  if(port)return notify(port,key,events,()=>console.error('本机前端未确认本次唤醒，同游仍可继续。'))
+ }
 }
 
 function main(){
@@ -134,10 +188,9 @@ function main(){
  }
  const [entry,...args]=config.child;
  const child=spawn(process.execPath,[path.join(__dirname,entry),...args],{env,windowsHide:true,stdio:['pipe','pipe','ignore']});
- const bell=config.port?new Bell(events=>notify(config.port,key,events,()=>{
-  console.error('本机前端未确认本次唤醒，同游仍可继续。')
- })):null;
  const lines=createInterface({input:child.stdout,crlfDelay:Infinity,terminal:false});
+ const write=line=>{if(!process.stdout.write(line+'\n'))lines.pause()};
+ const bell=new Bell(localSender(config,key,write),undefined,config.mode);
  let stopped=false;
  function stop(){
   if(stopped)return;
@@ -146,8 +199,8 @@ function main(){
   timer.unref()
  }
  lines.on('line',line=>{
-  if(bell&&!stopped)observe(line,config.cli,bell);
-  if(!process.stdout.write(line+'\n'))lines.pause()
+  if(!observe(line,config.cli,bell))write(line);
+  if(stopped)bell.clear()
  });
  process.stdout.on('drain',()=>lines.resume());
  process.stdout.on('error',stop);child.stdin.on('error',stop);
@@ -157,4 +210,4 @@ function main(){
  child.once('close',code=>{stop();process.exitCode=code??1})
 }
 if(require.main===module)main();
-module.exports={options,keyFile,Bell,observe,notify};
+module.exports={options,keyFile,Bell,observe,notify,modes,names,localSender};

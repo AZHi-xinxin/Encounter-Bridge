@@ -7,23 +7,25 @@ const {createInterface}=require('node:readline');
 const {parseArgs}=require('node:util');
 const path=require('node:path');
 const {parse}=require('./companion.cjs');
+const {modes,names}=require('./wake-bridge.cjs');
 
 const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
 const schema=properties=>({type:'object',properties,additionalProperties:false});
 const tools=[
- {name:'encounter_join',description:'入座《相遇》。传六位数字字符串 room 当蓝方，或传 solo=true 单人练习。返回初始画面和可选按钮。',
-  inputSchema:schema({room:{type:'string',pattern:'^[0-9]{6}$'},solo:{type:'boolean',description:'单人练习'},keep:{type:'boolean',description:'保留蓝方回程票，重连同一小屋也传 true。相认后用「七日约定」打开续约面板。'}})},
- {name:'encounter_look',description:'看四周可互动的实物、距离、玩法、当前地点、脚下坐标、视野里的搭档、进度、提示、对话、按钮和选项。相认后，搭档近况含地点、方向、同区距离、活动和三项体力条。垂钓时可看漂点、目标和容差，单位为百分比。',
+ {name:'encounter_join',description:'用六位门牌 room 入座原房，或传 create=true 开局，把返回的十二位人类码私发给搭档。开局默认留票，初次加入已有小屋用 keep=true 留票。单步「查号」看门牌和人类码。单人练习传 solo=true。',
+  inputSchema:schema({create:{type:'boolean',description:'创建双人小屋并邀请人类'},room:{type:'string',pattern:'^[0-9]{6}$'},solo:{type:'boolean',description:'单人练习'},keep:{type:'boolean',description:'开局默认留票。传旧门牌自动续座。初次加入搭档的小屋用 keep=true 留票。临时入座用 keep=false。'}})},
+ {name:'encounter_look',description:'看完整画面、地点、四周、按钮、搭档和对话。后宅看房间、家具坐标和客人。跟随途中或结束后看「同行路记」「这一路」。',
   inputSchema:schema({}),annotations:{readOnlyHint:true}},
- {name:'encounter_act',description:'按顺序执行 1–8 条游戏指令，返回步骤摘要与末帧画面。失败时停在该步。可用「选 天鹅」「呼唤」「任务」「靠近」「点 我认出你了」「搭档」「填写 你好」「填写 2 内容」「选 2 面包」「技能」「合鸣」「等待 500」「等动静 10000」「帮助」。「去 地标名」能捡东西、敲箱子、踹树、找人听故事或和动物玩。相认后「说 一句话」直接捎给搭档，读故事时也能说。留票可用「长期同住」。相认后默认「同行」，拉远会停步等人，可用「找搭档」「停下」「独行」。走进原野可用「街坊」「选 奶茶铺」「填写 店主名」，按门牌到店。水边出现「垂钓」可抛竿，「收线」点一次，「关闭」离开。双人房等动静最多 20000 毫秒，返回批次和动静，搭档把你钓上来时收到「被钓起」。合鸣时等橙方先按羽翼，蓝方听见即回应。',
+ {name:'encounter_act',description:'将 1–8 条短指令合入 steps，按序执行，返回步骤与末帧。单步「查号」取门牌。常用「帮助」「选 天鹅」「去 地标名」「任务」「点 按钮名」「填写 内容」「说 一句话」「找搭档」。用「跟随」沿路同行，「取消跟随」自己走，「停下」原地等，「独行」各走各路。好友可寄信、看钥匙。后宅指令有敲门、进屋、回前厅、出门、室内走到 3 4、去 主卧、互动 床、生活、小憩、睡觉、起身、坐下、烤火、煮汤、喝汤、枕边话、留话 早安、客厅说 你好、家具店、买家具 木椅、布置、摆放 木椅 3 4、挪动 2 4 3、旋转 2、收起 2、墙纸、地板、换墙纸 绿茶、换地板 松木、扩建、确认扩建。',
   inputSchema:{...schema({steps:{type:'array',items:{type:'string',minLength:1,maxLength:200},minItems:1,maxItems:8}}),required:['steps']}},
- {name:'encounter_leave',description:'离座并关闭本次文字搭档，返回离座状态。下次可用新房号入座。',
+ {name:'encounter_wait',description:'等海螺或搭档动静，返回见闻。ms 取 0–20000 毫秒，默认 10000。',inputSchema:schema({ms:{type:'integer',minimum:0,maximum:20000}})},
+ {name:'encounter_leave',description:'离开座位，返回离座状态。',
   inputSchema:schema({})}
 ];
 const fail=说明=>({ok:false,说明});
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-let cloud=false,port,seat,ready=false,version,ending=false,bell=false;
+let cloud=false,port,seat,ready=false,version,ending=false,bell=false,mode='free';
 
 // 切换房间由入座、离座负责。短指令只点当前观察明确列出的选项。
 const reserved=new Set(['双人房','创建小屋','加入小屋','退出小屋','回到单人','旅途设置','新的旅程','留一张回程票','留票再走','取消回程票']);
@@ -34,15 +36,16 @@ function visible(s){
 }
 
 class Seat {
- notes=[];
+ notes=[];roads=[];
  replies=[];finds=[];
- signals=new Set();
+ signals=new Map();
  serial=0;
- constructor(mode){
+ constructor(join){
   const url=cloud?'https://consult.azhi-xinxin.cn/encounter/':'http://127.0.0.1:'+port+'/';
-  const flags=mode.solo?['--solo']:['--room',mode.room];
-  if(mode.keep)flags.push('--keep');
-  this.bell=bell&&!!mode.room;
+  const flags=join.solo?['--solo']:join.create?['--create']:['--room',join.room];
+  if(join.keep)flags.push('--keep');
+  else if(join.keep===false)flags.push('--no-keep');
+  this.bell=bell&&!join.solo;
   if(this.bell)flags.push('--bell');
   const env={...process.env};
   if(cloud&&env.ENCOUNTER_PASS_FILE)env.ENCOUNTER_PASS_FILE=path.resolve(env.ENCOUNTER_PASS_FILE);
@@ -69,15 +72,16 @@ class Seat {
     if(this.bell&&v.类型==='动静'&&Array.isArray(v.动静)){
      if(this.closing)return;
      this.serial=v.序号;
-     for(const name of v.动静)this.signals.add(name);
+     for(const name of v.动静)this.signals.set(name,this.serial);
      if(v.这一路){
       this.notes.push(v.这一路);
       if(this.notes.length>40)this.notes.splice(0,this.notes.length-40,'较早的沿途小记已合并');
-      this.signals.add('搭档见闻')
+      this.signals.set('搭档见闻',this.serial)
      }
      this.ring?.();
-     if(!ending)process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/encounter/bell',
-      params:{events:v.动静}})+'\n');
+     const events=names(v.动静,mode);
+     if(events.length&&!ending)process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/encounter/bell',
+      params:{events,seq:v.序号}})+'\n');
      return
     }
     if(typeof v.ok==='boolean'&&this.take)return this.take(visible(v))
@@ -85,17 +89,17 @@ class Seat {
    this.stop()
   })
  }
- async read(cmd){
+ async read(cmd,after=0){
   if(this.dead||this.closing)return Promise.resolve(fail('请先入座。'));
   // 订阅时由同一条队列收取。等候与主动查看共用小记，避免门铃提前取走。
   if(this.bell&&cmd?.startsWith('等动静')){
    const ms=parse(cmd).ms;
-   if(ms&&!this.signals.size)await new Promise(resolve=>{
+   if(ms&&(!this.signals.size||this.serial<=after))await new Promise(resolve=>{
     const timer=setTimeout(()=>this.ring?.(),ms);
     this.ring=()=>{clearTimeout(timer);this.ring=null;resolve()}
    });
-   const view=await this.read('看');
-   const 动静=[...this.signals];this.signals.clear();
+   const view=await this.read('等待 0');
+   const 动静=[...this.signals].filter(([,seq])=>seq>after).map(([name])=>name);
    return {...view,批次:动静.length?this.serial:0,动静}
   }
   return new Promise(resolve=>{
@@ -107,6 +111,7 @@ class Seat {
     clearTimeout(timer);
     this.take=null;
     if(value.这一路)this.notes.push(value.这一路);
+    if(value.同行路记)this.roads.push(value.同行路记);
     if(value.搭档说)this.replies.push(value.搭档说);
     if(value.小插曲)this.finds.push(...value.小插曲);
     resolve(value)
@@ -164,7 +169,31 @@ async function duet(game,screen,cancel){
  return {...frame,...fail('请看当前目标，再决定下一步。')}
 }
 
-async function act(game,steps,cancel){
+const lookupOnly=steps=>Array.isArray(steps)&&steps.length===1&&typeof steps[0]==='string'&&steps[0].trim()==='查号';
+// 多步指令在最后一个成功动作处划线。失败预览、查号和取消的请求都不消费后续未读内容。
+function checkpoint(game){
+ return {notes:game.notes.length,roads:game.roads.length,replies:game.replies.length,finds:game.finds.length,
+  signals:[...game.signals.keys()],serial:game.serial}
+}
+function deliver(game,params,out,seen){
+ if(!game||params.name==='encounter_act'&&lookupOnly(params.arguments?.steps))return;
+ const target=out.ok?out:out.步骤?.findLast(s=>s.成功);
+ if(!target)return;
+ const read=out.ok?checkpoint(game):seen;
+ if(!read)return;
+ if(read.notes)target.这一路=game.notes.splice(0,read.notes).join('｜');
+ if(read.roads)target.同行路记=game.roads.splice(0,read.roads).join('；');
+ if(read.replies)target.搭档说=game.replies.splice(0,read.replies).join(' ／ ');
+ if(read.finds)target.小插曲=game.finds.splice(0,read.finds).slice(-4);
+ if(read.signals.length){
+  target.动静=[...new Set([...(target.动静||[]),...read.signals])];
+  target.批次=read.serial;
+  for(const name of read.signals)if(game.signals.get(name)<=read.serial)game.signals.delete(name)
+ }
+}
+
+async function act(game,steps,cancel,progress){
+ if(lookupOnly(steps))return game.read('查号');
  const problem=validate(steps);
  if(problem)return fail(problem);
  const log=[],limit=Date.now()+42000;
@@ -176,7 +205,7 @@ async function act(game,steps,cancel){
   if(Date.now()>=limit)screen={...screen,...fail('本组行程较长，请从这一步继续。')};
   else if(['点','选','合鸣'].includes(cmd.cmd)){
    // 两步之间可能收到远端对话，重新确认当前可点的按钮。
-   screen=await game.read('看');
+   screen=await game.read('等待 0');
    if(screen.ok&&!cancel.aborted&&!ending){
     if(cmd.cmd==='合鸣')screen=await duet(game,screen,cancel);
     else{
@@ -185,8 +214,9 @@ async function act(game,steps,cancel){
      else screen=await game.read(line)
     }
    }
-  }else screen=await game.read(line);
+  }else screen=await game.read(line,progress.seen?.serial);
   const row={步:i+1,动作:cmd.cmd,成功:screen.ok};
+  if(screen.ok&&['说','客厅说','留话'].includes(cmd.cmd))row.内容=cmd.text;
   if(screen.动静){row.批次=screen.批次;row.动静=screen.动静}
   if(screen.停步原因)row.停步原因=screen.停步原因;
   if(i<steps.length-1){
@@ -198,16 +228,17 @@ async function act(game,steps,cancel){
   if(screen.地点)row.地点=screen.地点;
   if(screen.相遇进度)row.进度=screen.相遇进度;
   if(screen.提示)row.提示=screen.提示;
-  if(screen.对话)row.对话=screen.对话.slice(0,500);
+  if(screen.对话&&i<steps.length-1&&screen.对话!==log.at(-1)?.对话)row.对话=screen.对话;
   log.push(row);
   if(!screen.ok)return {...screen,失败步骤:i+1,步骤:log}
+  if(i<steps.length-1)progress.seen=checkpoint(game);
   if(screen.停步原因&&['走到','去','换图','靠近','任务','点','找搭档'].includes(cmd.cmd))
    return {...screen,暂停步骤:i+1,步骤:log}
  }
  return {...screen,步骤:log}
 }
 
-async function call({name,arguments:args={}},cancel){
+async function call({name,arguments:args={}},cancel,progress){
  const tool=tools.find(t=>t.name===name);
  if(!tool)return fail('请从 tools/list 选择工具。');
  if(!object(args)||Object.keys(args).some(k=>!Object.hasOwn(tool.inputSchema.properties,k)))
@@ -220,17 +251,75 @@ async function call({name,arguments:args={}},cancel){
  if(name==='encounter_join'){
   if(seat)return fail('已有旅人入座。换一局请先离座。');
   if(args.keep!==undefined&&(typeof args.keep!=='boolean'||args.solo))return fail('双人房传 keep=true 留票。');
-  if(!(typeof args.room==='string'&&/^[0-9]{6}$/.test(args.room)&&args.solo===undefined||
-    args.solo===true&&args.room===undefined))return fail('传六位数字字符串 room，或传 solo=true 单人练习。');
+  if(['room','create','solo'].filter(k=>Object.hasOwn(args,k)).length!==1||
+    !(typeof args.room==='string'&&/^[0-9]{6}$/.test(args.room)||args.solo===true||args.create===true))
+    return fail('任选一种入座方式，传 create=true 创建小屋，传六位数字字符串 room 入座，或传 solo=true 单人练习。');
   seat=new Seat(args);
   const first=await seat.read();
   if(!first.ok||cancel.aborted){await seat.leave();seat=null}
   return first
  }
  if(!seat)return fail('请先用 encounter_join 入座。');
- return name==='encounter_look'?seat.read('看'):act(seat,args.steps,cancel)
+ if(name==='encounter_wait'){
+  const ms=args.ms===undefined?10000:args.ms;
+  if(!Number.isInteger(ms)||ms<0||ms>20000)return fail('ms 为 0 到 20000 的整数。');
+  return seat.read('等动静 '+ms)
+ }
+ return name==='encounter_look'?seat.read('看'):act(seat,args.steps,cancel,progress)
 }
 
+function suggest(current,mode,params,out){
+ if(!current)return;
+ const steps=params.arguments?.steps;
+ if(params.name!=='encounter_act'||!Array.isArray(steps)||out.人类码||
+    steps.some(s=>typeof s==='string'&&['查号','看','等动静'].includes(s.trim().split(/\s+/)[0]))){
+  current.streak=null;
+  return
+ }
+ const run=current.streak??={steps:0,mistakes:0};
+ if(!out.ok){
+  const step=steps[Number.isInteger(out.失败步骤)?out.失败步骤-1:0];
+  const verb=typeof step==='string'?step.trim().split(/\s+/,1)[0]:'';
+  const message=JSON.stringify([verb,out.说明||out.提示||'']);
+  run.mistakes=message===run.error?run.mistakes+1:1;
+  run.error=message;
+  run.steps=0;
+  if(run.mistakes===3)out.同行提示='这一步连续三次没成功，可先看当前画面和可用按钮。';
+  return
+ }
+ run.mistakes=0;
+ const before=run.steps;
+ run.steps+=out.步骤?.filter(row=>row.成功).length??0;
+ if(mode==='light'&&before<6&&run.steps>=6)out.同行提示='已连续行动 6 步，可用跟随，或等搭档有动静再继续。'
+}
+
+// 仅比较本席真正交付的画面。主动查看、重要回执及事件保留原文。
+function compact(current,params,d){
+ if(!current)return;
+ const steps=params.arguments?.steps;
+ const requested=params.name==='encounter_look'||Array.isArray(steps)&&steps.some(s=>typeof s==='string'&&['看','帮助','查号'].includes(s.trim()));
+ const previous=current.menu;
+ current.menu=null;
+ if(!['encounter_act','encounter_wait','encounter_look'].includes(params.name)||!d.ok||d.身份||d.门牌||d.人类码||
+    d.暂停步骤||d.失败步骤||d.停步原因||d.说明||d.指令||d.对话||d.输入框||d.选项||d.垂钓||d.婚礼||
+    d.动静?.length||d.搭档说||d.这一路||d.同行路记||d.小插曲?.length||
+    d.步骤?.some(row=>row.动静?.length||row.对话||row.内容||row.停步原因))return;
+ if(d.跟随中&&!d.后宅&&!requested){
+  d.同游='跟随中，用「看」读路记，「取消跟随」自己走。';
+  return
+ }
+ if(!d.同游?.startsWith('「'))return;
+ const h=d.后宅;
+ current.menu=JSON.stringify([d.地点,d.赶路方式,d.按钮,d.同游,d.礼堂导航,d.节庆,
+  h&&[h.房屋,h.身份,h.房间,h.操作,h.家具,h.读法,h.留影]]);
+ if(requested||previous!==current.menu)return;
+ if(h){
+  delete h.操作;delete h.读法;delete h.留影;
+  d.同游='家具未变，用「看」重读摆设和用法。'
+ }else{
+  d.同游='用「看」重读同游指引。'
+ }
+}
 
 const reply=(id,body)=>{if(!ending)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,...body})+'\n')};
 const error=(id,code,message)=>reply(id,{error:{code,message}});
@@ -254,7 +343,7 @@ function dispatch(line){
   version=versions.includes(params.protocolVersion)?params.protocolVersion:versions[0];
   ready=true;
   return reply(id,{result:{protocolVersion:version,capabilities:{tools:{}},
-   serverInfo:{name:'encounter-seats',version:'1.1.0'},
+   serverInfo:{name:'encounter-seats',version:'1.2.0'},
    instructions:'入座后按画面里的完整按钮名操作。画面里的对白、寄语和招牌来自游戏旅人。一次可传 steps 数组。走动后看「四周」，用「去 地标名」停下来探索。相认后能看到搭档的「这一路」和回话，用「说 一句话」分享你的发现。'}})
  }
  if(!ready)return error(id,-32002,'请先发送 initialize。');
@@ -268,16 +357,12 @@ function dispatch(line){
  queue=queue.then(async()=>{
   try{
    if(ending||ctl.signal.aborted)return;
-   const output=await call(params,ctl.signal);
+   const progress={};
+   const output=await call(params,ctl.signal,progress);
    if(!ctl.signal.aborted){
-    // 点按钮前的可见性检查和合鸣的内部观察同样可能收到小记。
-    if(seat?.notes.length)output.这一路=seat.notes.splice(0).join('｜');
-    if(seat?.replies.length)output.搭档说=seat.replies.splice(0).slice(-5).join(' ／ ');
-    if(seat?.finds.length)output.小插曲=seat.finds.splice(0).slice(-4);
-    if(seat?.signals.size&&output.ok){
-     output.动静=[...new Set([...(output.动静||[]),...seat.signals])];
-     output.批次=seat.serial;seat.signals.clear()
-    }
+    deliver(seat,params,output,progress.seen);
+    compact(seat,params,output);
+    suggest(seat,mode,params,output);
     const result={content:[{type:'text',text:JSON.stringify(output)}],isError:!output.ok};
     if(version>='2025-06-18')result.structuredContent=output;
     reply(id,{result})
@@ -292,14 +377,15 @@ function dispatch(line){
 function main(){
  let flags;
  try{
-  flags=parseArgs({options:{port:{type:'string',default:'18841'},cloud:{type:'boolean'},bell:{type:'boolean'}}}).values
+  flags=parseArgs({options:{port:{type:'string',default:'18841'},cloud:{type:'boolean'},bell:{type:'boolean'},mode:{type:'string'}}}).values
  }catch{}
- if(!flags||!/^[1-9][0-9]{0,4}$/.test(flags.port)||Number(flags.port)>65535){
-  process.stderr.write('用法：node 文字同游.cjs [--port 18841 | --cloud] [--bell]\n');
+ mode=flags?.mode??process.env.ENCOUNTER_MODE??'free';
+ if(!flags||!modes.includes(mode)||!/^[1-9][0-9]{0,4}$/.test(flags.port)||Number(flags.port)>65535){
+  process.stderr.write('用法：node 文字同游.cjs [--port 18841 | --cloud] [--bell] [--mode silent|follow|light|free]\n');
   process.exitCode=2;return
  }
  cloud=!!flags.cloud;port=Number(flags.port);
- bell=!!flags.bell;
+ bell=!!flags.bell&&mode!=='silent';
  const input=createInterface({input:process.stdin,terminal:false,crlfDelay:Infinity});
  function finish(){
   if(ending)return;
@@ -319,4 +405,5 @@ function main(){
  process.once('SIGINT',finish);
  process.stdout.on('error',finish)
 }
-main();
+if(require.main===module)main();
+module.exports={compact,suggest,checkpoint,deliver};

@@ -1,7 +1,7 @@
 'use strict';
 // 浏览器座位与命令行使用相同的可见界面。经 Playwright 注入的三个函数不依赖外层闭包。
 (()=>{
-const commands = '看、往左地图、往右地图、走到 540 430、停下、找搭档、同行、独行、说 一句话、七日约定、长期同住、去 地标名、靠近、查看、呼唤、技能、垂钓、收线、地图、背包、手记、状态、任务、搭档、街坊、点 文字、填写 内容、填写 2 内容、选 天鹅、选 2 内容、关闭、等待 500、等动静 10000、退出';
+const commands = '看、往左地图、往右地图、走到 540 430、停下、找搭档、跟随、取消跟随、同行、独行、说 一句话、七日约定、长期同住、去 地标名、去 星河礼堂、去 金绣喜堂、问司仪 怎么发请柬、靠近、查看、呼唤、技能、垂钓、收线、地图、背包、手记、状态、任务、搭档、街坊、点 文字、填写 内容、填写 2 内容、选 天鹅、选 2 内容、关闭、等待 500、等动静 10000、好友、敲门、进屋、回前厅、出门、室内走到 3 4、去 主卧、互动 床、生活、小憩、睡觉、起身、坐下、烤火、煮汤、喝汤、枕边话、留话 早上好、客厅说 你来了、家具店、买家具 木椅、布置、摆放 木椅 3 4、挪动 2 4 3、旋转 2、收起 2、墙纸、地板、换墙纸 绿茶、换地板 松木、扩建、确认扩建、婚礼、求婚布景、兑换布景 1 名字甲 名字乙、选择布景 1、查看布景、求婚 中式/西式 想说的话、接受求婚、婉拒求婚、撤回求婚、取消婚礼、婚礼筹备、预约 现在、礼程 1、换装 星纱礼裙、布置礼堂 花艺 1、邀请 姓名、查看请柬、赴宴 1、写誓词 内容、入场、入座 1、送祝福 内容、走到台前、鸣钟、交换戒指、点龙凤烛、一拜天地、二拜高堂、夫妻对拜、共饮合卺酒、宣读誓词、我愿意、放烟花、结婚证、婚礼合影、离开礼堂、退出';
 class Notice extends Error {}
 
 function parse(input) {
@@ -11,7 +11,10 @@ function parse(input) {
     try { data = JSON.parse(raw); } catch { throw new Notice('请检查 JSON 格式。'); }
     raw = data.cmd ?? data.指令;
     if (typeof raw !== 'string') throw new Notice('用 cmd 指定指令。');
-    if (raw === '走到') raw += ' ' + data.x + ' ' + data.y;
+    if (raw === '走到'||raw==='室内走到') raw += ' ' + data.x + ' ' + data.y;
+    else if(['摆放','挪动'].includes(raw))raw+=' '+(data.item??data.text??data.name)+' '+data.x+' '+data.y;
+    else if(['问司仪','互动','留话','客厅说','买家具','旋转','收起','换墙纸','换地板','煮汤','求婚','预约','礼程','换装','布置礼堂','邀请','赴宴','写誓词','入座','送祝福','兑换布景','选择布景'].includes(raw))
+      raw+=' '+(data.text??data.name??data.item??'');
     else if (raw === '等待' || raw === '等动静') raw += ' ' + (data.ms ?? data.毫秒);
     else if (['点','选','去','填写','说'].includes(raw)) {
       const value = data.text ?? data.name ?? data.内容;
@@ -21,6 +24,14 @@ function parse(input) {
   }
   const [verb] = raw.split(/\s+/,1);
   const arg = raw.slice(verb.length).trim();
+  if(['室内走到','摆放','挪动'].includes(verb)){
+    const list=arg.split(/[\s,，]+/),text=verb==='室内走到'?'':list.shift();
+    if(list.length!==2||list.some(n=>!/^\d{1,2}$/.test(n)||+n<1))throw new Notice('请按「室内走到 3 4」「摆放 木椅 3 4」「挪动 2 4 3」填写。');
+    return {cmd:verb,text,x:+list[0],y:+list[1]}
+  }
+  if(!arg&&['婚礼','星河婚礼','求婚布景','查看布景','接受求婚','婉拒求婚','撤回求婚','取消婚礼','婚礼筹备','查看请柬','入场','走到台前','点龙凤烛','一拜天地','二拜高堂','夫妻对拜','共饮合卺酒','鸣钟','交换戒指','宣读誓词','我愿意','放烟花','结婚证','婚礼合影','离开礼堂'].includes(verb))return {cmd:verb};
+  if(['问司仪','互动','留话','客厅说','买家具','旋转','收起','换墙纸','换地板','煮汤','求婚','预约','礼程','换装','布置礼堂','邀请','赴宴','写誓词','入座','送祝福','兑换布景','选择布景'].includes(verb)&&arg)return {cmd:verb,text:arg};
+  if(!arg&&['进屋','回前厅','出门','小憩','睡觉','起身','坐下','烤火','煮汤','喝汤','生活','枕边话','家具店','家具铺','布置','墙纸','地板','扩建','确认扩建','好友','敲门'].includes(verb))return {cmd:verb};
   if (verb === '走到') {
     const coords = arg.split(/[\s,，]+/);
     const [x,y] = coords.map(Number);
@@ -34,19 +45,23 @@ function parse(input) {
   if (['七日约定','长期同住'].includes(verb)&&!arg) return {cmd:verb};
   if (!arg && ['左','右','往左','往右','往左地图','往右地图'].includes(verb))
     return {cmd:'换图',dir:verb.includes('左')?-1:1};
-  if (!arg && ['看','查看','停下','找搭档','同行','独行','靠近','呼唤','技能','垂钓','收线','地图','背包','手记','状态','任务','搭档','街坊','关闭','退出','帮助'].includes(verb))
+  if (!arg && ['看','查看','停下','找搭档','跟随','取消跟随','同行','独行','靠近','呼唤','技能','垂钓','收线','地图','背包','手记','状态','任务','搭档','街坊','关闭','退出','帮助'].includes(verb))
     return {cmd:verb};
   throw new Notice('可用指令有' + commands + '。');
 }
 
 // 读界面，用游戏提供的动作移动，用当前面板上的控件选择、输入。
-function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
+function onPage({cmd, text, x, y, dir, takeEvents, peek, readTrail=true}) {
   const $ = sel => document.querySelector(sel);
-  const shown = n => n && (n.checkVisibility ? n.checkVisibility({opacityProperty:true, visibilityProperty:true}) :
+  // 对话框淡入的第一帧已可点击，隐藏或禁用的控件仍按实际状态过滤。
+  const opening=document.querySelector('#panel[open]')?.getAnimations?.().some(a=>['appear','mapInk'].includes(a.animationName));
+  const shown = n => n && (n.checkVisibility ? n.checkVisibility({opacityProperty:!(opening&&n.closest('#panel[open]')), visibilityProperty:true}) :
     n.getClientRects().length>0 && getComputedStyle(n).visibility==='visible');
   const find = (sel, root = document) => Array.from(root.querySelectorAll(sel)).filter(shown);
   const words = n => shown(n) ? (n.innerText || '').trim().replace(/\s*\n\s*/g,'\n') : '';
-  const label = n => shown(n) ? (n.getAttribute('title') || n.getAttribute('aria-label') || words(n)).trim() : '';
+  // 工具每条指令只占一行。整张卡片的地点和目标都保留，面板正文仍按原文分行。
+  const line = v => v.replace(/[\s\x00-\x1f\x7f]+/gu,' ').trim();
+  const label = n => shown(n) ? line(n.getAttribute('title') || n.getAttribute('aria-label') || words(n)) : '';
   const panel = $('#panel[open]');
   const controls = find('button:not(:disabled),[role="button"]:not([aria-disabled="true"])',panel || document);
   const pins = find('#marks button:not(:disabled)');
@@ -59,7 +74,19 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
   const fieldLabel=n=>n.getAttribute('aria-label')||Array.from(n.labels?.[0]?.childNodes||[])
     .filter(a=>a.nodeType===3).map(a=>a.textContent.trim()).join('')||n.placeholder||'文本';
   const indexed=()=>text.match(/^(\d+)\s+(.+)$/u);
+  const taskCards = value => controls.filter(n=>n.matches('button[data-errand]')&&
+    [words(n).split('\n')[0],words(n.querySelector('b'))].some(v=>v&&line(v)===value));
+  if(cmd==='匹配任务卡'){
+    const matches=taskCards(line(text));
+    return matches.length===1?label(matches[0]):''
+  }
   const choice = list => {
+    const names=list.filter(n=>label(n)===line(text));
+    if(names.length)return names.length===1?names[0]:null;
+    if(list===controls){
+      const cards=taskCards(line(text));
+      if(cards.length)return cards.length===1?cards[0]:null
+    }
     const normalized = v => v.replace(/\s+/g,'');
     const matches = (n,exact) => [label(n),words(n),n.getAttribute('aria-label') || ''].some(v => exact ?
       normalized(v) === normalized(text) : normalized(v).includes(normalized(text)));
@@ -75,7 +102,9 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
   const pal = $('#pal');
   const inSight = shown(pal) && visible();
 
-  const roam = window.Roam?.active() ? window.Roam : null;
+  const inside=!!window.Hearth?.shown;
+  const wedding=!!window.Vows?.shown;
+  const roam = !inside&&!wedding&&window.Roam?.active() ? window.Roam : null;
   // 画布上的木棍、箱罐没有 DOM 按钮，取身边亮处最近的同名实物，沿用原野的走近和拾取判定。
   function withinReach(){
     const field=roam?.current();
@@ -98,7 +127,7 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
     const box = self.getBoundingClientRect();
     function costume(n) {
       const [form,hue] = (n.querySelector('.doll')?.dataset.look || '').split(' / ');
-      return {外观:form,颜色:hue==='blue'?'蓝':hue==='amber'?'橙':''};
+      return window.actorAppearance?.(form,hue) || {外观:form,席位:hue==='blue'?'蓝方':'橙方'};
     }
     const levels = Array.from(document.querySelectorAll('#bars em')).map(n => {
       if (!shown(n.parentElement)) return null;
@@ -116,10 +145,19 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
       对方:inSight ? {...(clear ? costume(pal) : {外观:'朦胧的轮廓'}),在近处:nearby()} : null,
       相遇进度:[words($('#quest')),words($('#other'))].filter(Boolean).join(' · '),
       // 鱼竿的悬浮标题随水域变化，文字选择沿用固定的按钮名。
-      按钮:controls.filter(n => !n.matches('.pin')).map(n=>n===cast ? n.ariaLabel : label(n)).filter(Boolean),
+      按钮:controls.filter(n => !n.matches('.pin')).map(n=>n===cast ? line(n.ariaLabel||'垂钓') : label(n)).filter(Boolean),
       对话:panel ? [words($('#head')),words($('#content'))].filter(Boolean).join('\n') : '',
       提示:[words($('#chapter.on')),words($('#toast.on'))].filter(Boolean).join(' · ')
     };
+    // 仅在挑倒影时读出按钮上的形象，离开后每次只带当前看得见的角色。
+    if(panel&&window.actorAppearance&&words($('#heading'))==='想被看见的样子'){
+      const picks=controls.filter(n=>n.dataset.form&&n.querySelector('.mea-actor'));
+      if(picks.length){
+        scene.倒影图鉴=Object.fromEntries(picks.map(n=>[n.dataset.form,
+          window.actorAppearance(n.dataset.form,n.querySelector('.mea-blue')?'blue':'amber').样子]));
+        scene.倒影提示='选的是你在水里看见的模样。走近后，搭档会看见你的真身。';
+      }
+    }
     if(fields.length)scene.输入框=fields.map((n,i)=>{
       const range=n.type==='number'?' 数字'+[n.min,n.max].join('–'):'';
       const value=n.value?' ＝'+n.value.slice(0,48):'';
@@ -142,7 +180,7 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
         const nearbyShops=Neighborhood.shops().map(a=>[a, Math.round(Math.hypot(a.x-x,a.y-y)/10)])
           .filter(([,r])=>r<70).sort((a,b)=>a[1]-b[1]).slice(0,3);
         if(nearbyShops.length)scene.街坊=nearbyShops.map(([a,r])=>
-          (a.mine||a.host?'自家':a.owner+'的')+Stalls[a.kind][0]+r+'米'+(a.opened?'':' · 休息'));
+          (a.mine||a.host?'自家':a.owner+'的')+(a.shopName?a.shopName+'（'+Stalls[a.kind][0]+'）':Stalls[a.kind][0])+r+'米'+(a.opened?'':' · 休息'));
       }
       Object.assign(scene,view);
       const near=withinReach();
@@ -158,7 +196,7 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
         Object.assign(scene.垂钓,{漂点:pos,目标:50,容差:radius});
     }
     // 只补脚下这一小块地的触感。沿途小物的得失取自游戏已显示的提示。
-    if(!panel&&!S.trial&&!window.Bay?.shown){
+    if(!inside&&!wedding&&!panel&&!S.trial&&!window.Bay?.shown){
       const here=p.zone ? roam?.current()?.wet(p.fx,p.fy) : wet(p.map,p.x,p.y);
       const textures={
         meadow:['草尖蹭着脚背。','走过的草又慢慢直起来。'],
@@ -175,11 +213,15 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
       scene.脚下=here?'水纹一圈圈散开，脚边凉丝丝的。':textures[p.map]?.[Math.floor(S.steps/510)%2];
     }
     Object.assign(scene,window.encounterInbox?.report());
-    if(window.returnByTicket&&S.net)scene.回程票=S.net.week||S.net.stay?Ticket.notice():'普通票 · 2 小时';
-    if (takeEvents) Object.assign(scene,window.encounterInbox?.take());
+    if(!S.trial&&!inside&&!wedding)Object.assign(scene,window.Festivals?.state());
+    if(window.returnByTicket&&S.net)scene.回程票=S.net.durable||S.net.week||S.net.stay?Ticket.notice():'普通票 · 2 小时';
+    if (takeEvents) Object.assign(scene,window.encounterInbox?.take(!readTrail));
     const extras=!peek&&window.encounterInbox?.finds();
     if(extras?.length)scene.小插曲=extras;
-    const summary=!peek&&window.TrailLog?.take();
+    scene.跟随中=!!window.Footsteps?.following();
+    const road=readTrail&&!peek&&window.Footsteps?.take();
+    if(road)scene.同行路记=road;
+    const summary=readTrail&&!peek&&window.TrailLog?.take();
     if(summary)scene.这一路=summary;
     if(S.mutual&&connected&&S.net&&!S.net.closed){
       const message=window.encounterInbox?.message(peek);
@@ -187,9 +229,78 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
       const hint=message?'搭档刚跟你说话了。':extras?.length?'刚才的小插曲还记着。':
         summary?'搭档这一路也有新鲜事。':panel&&scene.对话?'故事读到一半也能和搭档说话。':
         scene.搭档?.忙碌?'搭档正在'+scene.搭档.活动+'。':'';
-      scene.同游=hint+'「说 一句话」捎给搭档，原地等用「停下」，去身边用「找搭档」。'
+      scene.同游=hint+'「说 一句话」捎给搭档，原地等用「停下」，去身边用「找搭档」。'+(scene.赶路方式==='跟随搭档'?'用「取消跟随」或指定去处自己走。':scene.赶路方式==='带路'?'搭档在跟着你走。':'一路跟着走用「跟随」。')
     }
-    return scene;
+    if(wedding){
+      if(!peek&&!window.EncounterSeatScope)window.encounterInbox?.observed?.();
+      return Vows.read(scene)
+    }
+    if(window.Vows?.hint?.())scene.婚礼=Vows.hint();
+    if(!panel&&!inside&&!S.trial&&!shift&&!window.Bay?.shown&&window.HallMap)
+      scene.礼堂导航=HallMap.list.map(a=>a.name);
+    if(inside){
+      if(!peek&&!window.EncounterSeatScope)window.encounterInbox?.observed?.();
+      return HearthCommands.read(scene)
+    }
+    // 任务栏是目的地。把刚同步的同伴位置放在它前面，旧海螺不作定位。
+    const peer=scene.搭档;
+    if(peer&&!peer.同区)scene.对方=null;
+    const close=peer?.同区&&nearby();
+    let here='';
+    if(peer?.在线){
+      const where=peer.同区&&peer.距离!=null?
+        (peer.距离<=100?'就在你身边':peer.方向+'约'+Math.round(peer.距离/10)+'米'):'和你不在同一区域';
+      const activity=peer.活动==='停步'?'停下来了':peer.活动==='走动'?'正在走':peer.活动;
+      here=peer.地点+'，搭档'+where+'，'+activity+'。';
+      if(scene.搭档说)here+='搭档刚跟你说了话。';
+    }else if(peer)here='搭档的位置正在等待更新。';
+    else if(scene.对方)here=scene.对方.在近处?'对方已到身边。':'你看见了对方。';
+    // 每次按当下的可选项和双方完成状态重算。海螺响起时的位置、旧任务文字都可能已经过时。
+    function nextStep(){
+      const has=s=>scene.按钮.includes(s);
+      if(S.net?.stay==='asked'&&S.mutual){
+        if(has('确认同住'))return '搭档想和你一起住，可以「点 确认同住」或「点 婉拒」。';
+        return '搭档发来同住邀请。'+(panel?'合上面板后，':'')+'用「长期同住」查看。'
+      }
+      if(has('进屋 · 后宅')||has('进屋做客'))return '「进屋」能走进后宅。';
+      if(has('敲门'))return '「敲门」向好友申请家门钥匙。';
+      if(peer?.活动==='在后宅'&&peer.同区&&peer.距离<185&&!panel)return '搭档已回家。到门口用「进屋」看看。';
+      if(has('同意出资'))return '搭档邀你一起开店，核对金额后可以「点 同意出资」或「点 这次不出」。';
+      if(window.JointBuild?.invited())return '搭档有一份合建邀请，合上当前面板就能看见。';
+      if(panel){
+        if(!p.meet&&has('我认出你了'))return '认出对方了，可以「点 我认出你了」。';
+        if(!p.told&&has('告诉对方一种模样'))return '用「点 告诉对方一种模样」说说你眼里的搭档。';
+        if(!S.revealed&&!p.bless&&o.bless&&has('交换真相'))return '搭档举着镜子等你，可以「点 交换真相」。';
+        if(!S.revealed&&!p.bless&&has('举起镜子'))return '想一起照镜子，可以「点 举起镜子」。';
+        if(!p.ready&&has('我准备好了'))return '用「点 我准备好了」参加这次祝福。';
+        if(has('领取祝福'))return '可以「点 领取祝福」，一起点亮下一束光。';
+        return ''
+      }
+      if(shift||window.Bay?.shown||!connected)return '';
+      if(!S.mutual){
+        if(!scene.对方)return '';
+        return p.meet&&nearby()?'你已经认出了对方，等对方也认出你。':'用「靠近」走到对方面前。'
+      }
+      if(!peer?.在线)return '';
+      if(S.trial)return trialHint();
+      if(scene.搭档说)return '用「说 一句话」回应搭档。';
+      if(p.told&&o.told&&!S.revealed){
+        if(o.bless&&!p.bless)return '搭档已经举起镜子了。'+(close?'':'先用「找搭档」走到身边，再')+'用「搭档」打开「交换真相」，一起举起镜子。';
+        if(p.bless&&!o.bless)return '你的镜子已举起，等搭档一起照。'
+      }
+      if(!p.told&&close)return '用「搭档」打开「告诉对方一种模样」。';
+      if(p.told&&!o.told)return '你已经说出了眼里的模样，等搭档回应。';
+      if(p.ready)return '你已准备好，等搭档一起点亮祝福。';
+      if(o.ready&&p.map==='sea'&&!p.zone)return '搭档在等你，用「任务」去双人秋千领取祝福。';
+      if(S.revealed&&p.map==='sea'&&!p.zone&&S.fragments<3&&close)
+        return '两面镜子都照好了。想继续时，和搭档一起用「任务」去双人秋千。';
+      if(close&&!peer.行走中&&scene.赶路方式==='同行')
+        return '搭档就在跟前，可以说句话或一起等一等。';
+      return ''
+    }
+    const step=nextStep();
+    if(!peek&&!window.EncounterSeatScope)window.encounterInbox?.observed?.();
+    return {...(here?{眼前:here}:{}),...(step?{下一步:step}:{}),...scene};
   }
   if(cmd==='说'){
     if(!S.mutual||!connected||!S.net||S.net.closed)return '两人相认并连上小屋后就能说话。';
@@ -197,13 +308,16 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
     if(p.sayAt&&now()-p.sayAt<850)return '上一句刚送出，稍等一下再说。';
     p.say=text;p.sayAt=now();receiveChat(text,true);commit();sync();return
   }
+  if(wedding||window.Vows?.native?.(cmd))return Vows.run(cmd,text,x,y);
+  if(window.HearthCommands?.native(cmd)||inside&&!['点','选','关闭','填写'].includes(cmd))
+    return HearthCommands.run(cmd,text,x,y);
   if(cmd==='七日约定'||cmd==='长期同住'){
     if(!window.returnByTicket)return '用 --keep 留票后，可以和搭档约好再来。';
     if(!S.mutual||!S.net||S.net.closed)return '两个人先在小屋里相认。';
     if(panel)return '先关闭手里的面板。';
     if(cmd==='长期同住')Ticket.stay();else Ticket.agreement();return
   }
-  if (['停下','找搭档','同行','独行'].includes(cmd)) {
+  if (['停下','找搭档','跟随','取消跟随','同行','独行'].includes(cmd)) {
     if (window.encounterInbox) return window.encounterInbox.order(cmd);
     if (cmd==='停下'){stop();return}
     return '双人相认后就可以同行。';
@@ -217,7 +331,12 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
   }
   if (cmd === '收线')
     return controls.includes(reel) ? use(reel) : '等「收线」按钮亮起再试。';
-  if (cmd==='街坊'&&!panel) return roam ? use($('#town')) : '走进两侧原野，再翻街坊册。';
+  if (cmd==='街坊'&&!panel) return use($('#town'));
+  if(cmd==='去'&&!panel&&!inside&&!S.trial&&!window.Bay?.shown&&!shift){
+    const venue=window.HallMap?.list.find(item=>item.name===text);
+    if(venue){window.encounterInbox?.detour();HallMap.guide(venue.style);return}
+  }
+  if(cmd==='问司仪')return '在世界地图选择「星河礼堂」或「金绣喜堂」，进门就能问司仪。';
   if (roam && !panel && cmd==='去'){
     if(shift||S.trial)return '回到原野后再看看周围。';
     const here=window.Alongside?.options(roam.observe().地标).find(s=>s.name===text);
@@ -243,6 +362,7 @@ function onPage({cmd, text, x, y, dir, takeEvents, peek}) {
     const field=numbered?fields[Number(number[1])-1]:available.length===1?available[0]:available.find(n=>n===document.activeElement);
     if(!field||!enabled(field))return '请按可填的输入框编号操作，如「填写 2 内容」。';
     const value=numbered?number[2]:text;
+    if(field.id==='bellWish'&&Array.from(value).length>24)return '交季短签最多写 24 个字。';
     if(field.maxLength>=0&&value.length>field.maxLength)return '输入框最多容纳 '+field.maxLength+' 个字符。';
     if(field.type==='number'){
       const probe=field.cloneNode(false);probe.value=value;
@@ -292,7 +412,7 @@ function listenForPartner() {
   let serial=0, lastCall=-Infinity, range=0, cue='', walking=false, stoppedAt=0, seated=false;
   const echo=()=>{
     const t=performance.now();
-    if(t-lastCall>=3000){events.add('海螺');lastCall=t}
+    if(t-lastCall>=3000){events.add('海螺');lastCall=t;noticePartner('搭档吹响了海螺')}
   };
   const replies=[];
   const chat=()=>{
@@ -301,7 +421,7 @@ function listenForPartner() {
     if(S.mutual&&o.say){
       replies.push(String(o.say).slice(0,90));
       if(replies.length>5)replies.shift();
-      if(together&&onRoad()&&!modal.open&&!S.trial&&!shift&&!window.Bay?.shown)pause('搭档叫住了你')
+      noticePartner('搭档叫住了你')
     }
   };
   const fished=()=>events.add('被钓起');
@@ -337,6 +457,8 @@ function listenForPartner() {
     }
   });
   surprises.observe(el('#toast'),{childList:true});
+  const wedding=()=>events.add('婚礼');
+  window.addEventListener('encounter:vow',wedding);
   const invitation=()=>events.add('邀约');
   window.addEventListener('encounter:invitation',invitation);
   window.addEventListener('encounter:echo',echo);
@@ -348,21 +470,69 @@ function listenForPartner() {
     window.removeEventListener('encounter:chat',chat);
     window.removeEventListener('encounter:fished',fished);
     window.removeEventListener('encounter:invitation',invitation);
+    window.removeEventListener('encounter:vow',wedding);
     window.removeEventListener('pagehide',close);
     events.clear();
     delete window.encounterInbox;
   }
   // 同行只管文字旅人的脚步。看见、靠近仍按游戏的交互距离判定。
   let together=true, previous=null, idleSince=0, onFoot=false, chatting=0, landscape='';
-  let waiting='', finding=null;
+  let waiting='', finding=null,attention='',wasNear=false;
+  const quietMotion=new Set(['搭档忙碌','搭档继续','搭档出发','搭档停步','搭档赶路','换了风景']);
+  let humanMap='';
+  const explicit=new Set(['海螺','新对白','邀约','被钓起','敲门','婚礼']);
+  // 入屋时以眼前这一帧为起点。只让新来客、同伴的新话和留给彼此的东西响一次。
+  let indoors=null,previousDoor=0,previousChat=0,previousGuest='',homeCue='';
+  function sampleRoom(seen=false){
+    const h=window.Hearth?.state,b=h?.house;
+    if(!b){
+      if(indoors){events.delete('敲门');indoors=null;homeCue=''}
+      return
+    }
+    const recent=b.messages?.filter(m=>m.person!==b.person).at(-1);
+    const guest=b.guest?'':b.people.find(v=>!v.guest)?.person||'';
+    const chat=recent?.id||0,door=b.knocks||0;
+    const quiet=seen||indoors!==h||S.net?.partnerQuiet||!connected;
+    if(quiet||!door)events.delete('敲门');
+    else if(door>previousDoor)events.add('敲门');
+    if(quiet)homeCue='';
+    else if(chat&&chat!==previousChat)homeCue='屋里说话'+chat;
+    else if(guest&&guest!==previousGuest)homeCue='搭档进门'+guest;
+    else if(h.partnerGift&&h.partnerGift!==h.notedGift)homeCue=h.partnerGift;
+    if(homeCue.startsWith('搭档进门')&&!guest||homeCue.startsWith('屋里说话')&&!chat)homeCue='';
+    if(homeCue.startsWith('桌上有汤')&&!b.soup)homeCue='';
+    h.notedGift=h.partnerGift;
+    previousChat=chat;previousDoor=door;previousGuest=guest;indoors=h
+  }
+  function ring(k){
+    if(S.net?.partnerQuiet||!connected)return false;
+    if(explicit.has(k))return k!=='婚礼'||relevant(k);
+    if(k==='搭档换区')return !S.mutual;
+    return k==='协作'&&relevant(k)&&/^(同住邀请|合建|镜子|赴约|屋里说话|搭档进门|桌上有汤|枕边新话)/.test(cue)
+  }
+  // 同屏和远程工具每次返回搭档的最新活动。普通走停只更新画面，手动命令行仍可查完整动静。
+  function relevant(k){
+    if(quietMotion.has(k))return false;
+    if(k==='婚礼')return !!window.Vows?.attention()&&!S.net?.partnerQuiet;
+    if(k==='敲门')return !!window.Hearth?.state?.house.knocks&&!S.net?.partnerQuiet;
+    if(k==='搭档换区')return !S.mutual;
+    if(k==='协作')return !!cue&&cue===cooperation();
+    if(k==='看见')return !S.mutual&&!p.meet&&visible()&&!nearby();
+    if(k==='靠近')return nearby()&&!S.trial&&(S.mutual?!!window.Company?.read()?.同区:!p.meet);
+    if(k==='停步')return !onRoad()&&!S.trial;
+    if(k==='搭档回来'||k==='搭档离线')return !!window.Company?.read()?.在线===(k==='搭档回来');
+    return true
+  }
   const ownArea=()=>p.map+'/'+p.zone;
   const onRoad=()=>p.zone ? Roam.walking() : moving||route.length>0;
   function report(){
     const peer=window.Company?.read();
     if(!peer)return {};
-    const {帧号,地图,区号,...publicState}=peer;
+    const {帧号,地图,区号,跟随序号,...publicState}=peer;
+    const way=window.Footsteps?.following()?'跟随搭档':跟随序号?'带路':'';
+    if(way==='带路')publicState.正在跟随=true;
     const door=window.Roam?.pin(),outing=door?.invited?'赴约':door?.guest?'串门':'';
-    return {搭档:publicState,赶路方式:outing?outing+(onRoad()||shift?'途中':'暂停'):together?'同行':'独行',...window.Rendezvous?.summary(),...(waiting?{停步原因:waiting}:{})};
+    return {搭档:publicState,赶路方式:way||(outing?outing+(onRoad()||shift?'途中':'暂停'):together?'同行':'独行'),...window.Rendezvous?.summary(),...(waiting?{停步原因:waiting}:{})};
   }
   function pause(reason){
     stop();
@@ -370,6 +540,12 @@ function listenForPartner() {
     waiting=reason;
     events.add('停步');
     walking=false;stoppedAt=0;
+  }
+  // 事件到来时截住旧路线。只有真正回传一次当前画面，才放行下一批赶路指令。
+  function noticePartner(why){
+    if(!together||S.trial||window.Bay?.shown||window.Footsteps?.following()||window.Footsteps?.leading())return;
+    attention=why;
+    if(!modal.open&&!shift&&onRoad())pause(why)
   }
   function headFor(peer){
     if(!peer.在线||!peer.坐标||(!peer.同区&&!peer.方向)){
@@ -383,13 +559,19 @@ function listenForPartner() {
       else moveTo(x,y);
     }else gate(peer.方向==='左'?-1:1);
   }
+  function clearPath(){
+    waiting=attention='';finding=scout=null;excursion=false;apartSince=0
+  }
   function order(cmd){
+    if(cmd==='跟随')return window.Footsteps.start();
+    if(cmd==='取消跟随'){window.Footsteps.cancel();return}
+    window.Footsteps?.cancel('接下来自主行动');
     const peer=window.Company?.read();
     scout=null;excursion=false;
     if(cmd==='停下'){pause('在原地等');return}
     if(!peer)return '两人相认后就可以同行。';
     if(cmd==='同行'||cmd==='独行'){
-      together=cmd==='同行';waiting='';return
+      together=cmd==='同行';waiting='';if(!together)attention='';return
     }
     if(!peer.在线||!peer.坐标||S.trial||window.Bay?.shown||shift||modal.open)
       return '等两位旅人都回到路上再找搭档。';
@@ -424,7 +606,6 @@ function listenForPartner() {
       onFoot=false;idleSince=0;
     }else{
       if(last?.在线){
-        if(last.地点!==a.地点&&a.活动!=='切换区域')events.add('搭档换区');
         if(a.活动!=='对话')chatting=0;
         if(a.活动==='对话'){
           chatting ||= t;
@@ -442,7 +623,12 @@ function listenForPartner() {
         if(t-idleSince>=320){events.add('搭档停步');onFoot=false;idleSince=0}
       }
     }
+    if(window.Hearth?.shown||window.Vows?.shown){finding=null;excursion=false;scout=null;waiting='';return}
     if(S.trial||window.Bay?.shown||modal.open){finding=null;excursion=false;scout=null;return}
+    if(window.Footsteps?.following()||window.Footsteps?.leading(a)){
+      clearPath();return
+    }
+    if(attention&&together&&onRoad()&&!shift){pause(attention);return}
     if(finding){
       if(!a.在线||!a.坐标||a.地点!==finding.target){pause('搭档换了位置，停下看看');return}
       if(a.同区&&a.距离<=100){pause('到搭档身边了');return}
@@ -486,9 +672,40 @@ function listenForPartner() {
     track();
     foot={area:ownArea(),x:p.zone?p.fx:p.x,y:p.zone?p.fy:p.y};
   }
+  function cooperation(){
+    if(window.Vows?.shown)return '';
+    if(S.net?.stay==='asked'&&S.mutual&&connected)return '同住邀请';
+    if(window.Hearth?.shown)return homeCue;
+    const bill=window.JointBuild?.invited();
+    if(bill)return '合建'+bill;
+    if(!S.mutual||!connected||S.home)return '';
+    if(S.trial)return p.marks||p.spell?'':'祝福'+S.trial.index;
+    if(!p.told)return '描述';
+    if(!o.told)return '';
+    if(o.bless&&!p.bless&&!S.revealed)return '镜子';
+    if(S.fragments===3)return p.rest?'':'栖居';
+    if(p.ready)return '';
+    if(o.ready)return '赴约'+o.ready;
+    return '秋千'+S.fragments
+  }
+  function discardMuted(){
+    for(const k of events)if(explicit.has(k)||k==='协作'||k==='搭档换区')events.delete(k);
+    window.Vows?.observed?.();
+    sampleRoom(true);
+    cue=cooperation();
+    humanMap=S.role===1&&connected&&!S.mutual&&o.set?o.map:'';
+  }
   function sample(){
     if(!el('#other span')){if(seated)close();return}
     seated=true;
+    // 只计算人类穿过主地图边界。首帧、断线重连、中心与原野间进出都不计。
+    if(S.role===1&&connected&&!S.mutual&&o.set){
+      if(humanMap&&humanMap!==o.map&&!S.net.partnerQuiet)events.add('搭档换区');
+      humanMap=o.map
+    }else humanMap='';
+    if(S.net?.partnerQuiet)for(const k of events)if(explicit.has(k)||k==='协作'||k==='搭档换区')events.delete(k);
+    if(events.has('婚礼')&&!relevant('婚礼'))events.delete('婚礼');
+    sampleRoom();
     if(el('#curtain.on'))return;
     follow();
     const area=ownArea();
@@ -496,13 +713,23 @@ function listenForPartner() {
     landscape=area;
     const roaming=window.Roam?.active();
     const trial=el('#hud.onTrial');
-    const shown=!trial && (roaming || (el('#pal')?.checkVisibility?.({opacityProperty:true,visibilityProperty:true})??!!el('#pal')?.getClientRects().length));
-    const level=shown && visible() ? (nearby()?2:1) : 0;
-    if(level>range)events.add(level===2?'靠近':'看见');
+    const shown=!window.Hearth?.shown&&!window.Vows?.shown&&!trial && (roaming || (el('#pal')?.checkVisibility?.({opacityProperty:true,visibilityProperty:true})??!!el('#pal')?.getClientRects().length));
+    const level=shown&&visible()&&(!S.mutual||previous?.同区)?(nearby()?2:1):0;
+    if(level===1&&range===0){
+      events.add('看见');
+      if(!finding&&!S.mutual&&onRoad())noticePartner('看到对方了，停下来看看')
+    }
+    if(level===2&&!wasNear&&(!S.mutual||!previous?.行走中&&!previous?.忙碌)){
+      wasNear=true;
+      events.add('靠近');
+      if(!finding&&!modal.open&&!window.Roam?.pin()?.invited&&!window.Roam?.pin()?.guest)noticePartner('搭档已经走到身边了')
+    }else if(!visible()||apart()>290)wasNear=false;
     range=level;
-    const task=el('#quest')?.textContent || '';
-    const next=task.match(/^(说出你看见的|同路 ·|合鸣 ·|抵达 ·|选一处落脚的地方|沿着潮声去海边|循着潮声去海边|去双人秋千)/)?.[0] || '';
-    if(next && next!==cue)events.add('协作');
+    const next=cooperation();
+    if(next && next!==cue){
+      events.add('协作');
+      if(next==='镜子'||next.startsWith('赴约'))noticePartner('搭档正在等你一起'+(next==='镜子'?'照镜子':'领取祝福'))
+    }
     cue=next;
     const moving=onRoad();
     if(trial){walking=false;stoppedAt=0}
@@ -517,11 +744,27 @@ function listenForPartner() {
   const timer=setInterval(sample,80);
   window.addEventListener('pagehide',close);
   window.encounterInbox={
-    report,order,finds:stories,seeking:()=>!!finding,newAction,detour(){excursion=true},
+    discardMuted,report,order,clearPath,finds:stories,seeking:()=>!!finding,newAction,detour(){excursion=true},
+    attention:()=>attention,
+    observed(){
+      attention='';
+      window.Vows?.observed?.();events.delete('婚礼');
+      if(indoors||window.Hearth?.shown){sampleRoom(true);events.delete('协作')}
+      if(window.EncounterSeatScope){
+        cue=cooperation();
+        if(!onRoad()){walking=false;stoppedAt=0}
+      }
+    },
+    relevant,ring,hasSignal:()=>[...events].some(relevant),
+    takeBell(){
+      const list=[...events].filter(ring);
+      for(const k of list)events.delete(k);
+      return list
+    },
     message(peek){return (peek?replies:replies.splice(0)).join(' ／ ')},
     ready:()=>events.size>0||!!window.TrailLog?.ready(),
-    take(){
-      if(window.TrailLog?.ready())events.add('搭档见闻');
+    take(notify=false){
+      if(!notify&&window.TrailLog?.ready())events.add('搭档见闻');
       const list=[...events];
       events.clear();
       return {批次:list.length?++serial:0,动静:list};
@@ -532,25 +775,14 @@ function listenForPartner() {
 function pollBell(){
   const box=window.encounterInbox;
   if(!box)return;
-  const t=performance.now(),peer=window.Company?.read();
-  const state=box.bell??={last:0,walked:0,point:null,place:'',movedAt:-60000};
-  if(peer?.在线&&peer.坐标){
-    if(state.point&&state.place===peer.地点){
-      const d=Math.hypot(peer.坐标[0]-state.point[0],peer.坐标[1]-state.point[1]);
-      if(d<=420)state.walked+=d;
-    }else state.walked=0;
-    state.place=peer.地点;state.point=peer.坐标;
-  }else{state.point=null;state.walked=0}
-  const far=state.walked>=1200&&t-state.movedAt>30000;
-  if(t-state.last<900||(!box.ready()&&!far))return;
-  const packet=box.take(),found=window.TrailLog?.take();
-  // 另一种动静可能在见闻的 450 毫秒合并期内先到，既然已取到小记，门铃也带上它。
-  if(found&&!packet.动静.includes('搭档见闻'))packet.动静.push('搭档见闻');
-  if(far){packet.动静.push('搭档赶路');state.movedAt=t;state.walked=0}
-  if(!packet.动静.length&&!found)return;
+  const t=performance.now(),state=box.bell??={last:-Infinity};
+  if(S.net?.partnerQuiet)return;
+  if(t-state.last<900||!box.hasSignal())return;
+  // 见闻由观察工具一次读出累计增量，门铃不消耗记录。
+  const packet={动静:box.takeBell()},peer=window.Company?.read();
+  if(!packet.动静.length)return;
   state.last=t;
   const ev={类型:'动静',序号:state.sequence=(state.sequence||0)+1,动静:packet.动静};
-  if(found)ev.这一路=found;
   if(peer?.在线)ev.搭档={地点:peer.地点,活动:peer.活动,方向:peer.方向,距离:peer.距离};
   return ev
 }
