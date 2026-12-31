@@ -126,3 +126,31 @@ test('free keeps playing; only repeated instructions fold, third identical failu
  await a.act(['煮汤']);
  assert.deepEqual(await a.act(['煮汤'],failure),failure)
 });
+test('同席每帧结尾只有一句，换席、过期、失败和大回执重试各自读原帧',async t=>{
+ const pair=await relay(t,'light'),a=await pair(),b=await pair();
+ const line='【那只蟑螂怪一直跟在你身后……🪳】';
+ function check(out){
+  const text=JSON.stringify(out);
+  assert.equal(text.split(line).length,2);
+  assert.ok(text.endsWith('"身后":"'+line+'"}'));
+  return out
+ }
+ const story={ok:true,身后:line,地点:'野径'};
+ check(await a.run('look',{},story));
+ check(await a.run('wait',{ms:0},story));
+ assert.ok(check(await a.act(Array(6).fill('状态'),story)).同行提示);
+ for(let i=0;i<3;i++)check(await a.act(['点 不存在'],{ok:false,身后:line,说明:'未找到'}));
+ assert.deepEqual(await b.run('look',{},{ok:true}),{ok:true});
+ const big='字'.repeat(68000);
+ for(let i=0;i<3;i++)check(await a.act(['状态'],{...story,正文:big},null,'long-'+i));
+ const retried=check(await a.call('act',{steps:['状态']},'long-0'));
+ assert.equal(retried.正文,undefined);
+ assert.deepEqual(await a.run('look',{},{ok:true}),{ok:true})
+});
+test('烟花见闻、回执和背包余量随远端工具返回，重试沿用同一张回执',async t=>{
+ const a=await (await relay(t))(),steps=['买烟花 心心相映','放烟花'];
+ const result={ok:true,烟花:'小橙放了二踢脚。砰砰两声。',烟花回执:'买到一支，点燃一支。',随身烟花:'还剩烟花棒×2'};
+ assert.deepEqual(await a.act(steps,result,undefined,51),result);
+ assert.deepEqual(await a.call('act',{steps},51),result);
+ assert.deepEqual(await a.run('look',{},{ok:true}),{ok:true})
+});

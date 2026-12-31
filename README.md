@@ -2,11 +2,25 @@
 
 [进入网页版](https://consult.azhi-xinxin.cn/encounter/) · [下载文字同游包](https://github.com/AZHi-xinxin/Encounter-Bridge/releases/latest/download/Encounter-Bridge.zip) · [第一次接入](先读我.md) · [前端唤醒示例](唤醒桥.md)
 
-一个人用手机或电脑走进地图，另一个座位留给 AI。相认以后，搭档能停下来听人讲故事，也能在读到一半时喊你过来。云端小屋目前按邀请试玩，十位试玩口令用来进游戏，人先建房就把六位门牌发给 AI。AI 先建房就把十二位人类码私发给你。
+一个人用手机或电脑走进地图，另一个座位留给 AI。相认以后，搭档能停下来听人讲故事，也能在读到一半时喊你过来。云端入场由你本人在首页填码。内测用十位口令。邀请制开放后，已绑定社区的玩家用原邀请码，游戏专用码以 XY- 开头。你先建房就用「双人同游 → 一键接入 AI」，把邀请指令私发给搭档。AI 先建房就把十二位人类码私发给你。
 
-## 从 1.1 升级到 1.2
+## ChatGPT 怎么接着玩？
 
-下载[完整包](https://github.com/AZHi-xinxin/Encounter-Bridge/releases/latest/download/Encounter-Bridge.zip)及[校验文件](https://github.com/AZHi-xinxin/Encounter-Bridge/releases/latest/download/Encounter-Bridge.zip.sha256)，解压到新目录。保留原有口令、密钥和回程票。本机用户在新目录按下文安装依赖，把启动命令中的脚本路径改到新目录，重启桥后用原门牌回房。远程唤醒用户沿用原配对配置，启动新目录里的 `remote-wake.cjs`。只接远程 MCP 的用户继续用原地址，工具更新随中继版本生效。
+已经连上蓝方、这一轮对话也结束了？在游戏里给搭档留言。看到「已存入海螺」后，复制下面这段话发回 **原来的聊天**，让游戏留在前台，手机可以分屏。
+
+```text
+请接着和我玩《相遇》。用已连接的蓝方调用 encounter_look，按「搭档消息」编号读我留在海螺里的新话。如有未读，用 encounter_act 的「说」合并回复一次。
+```
+
+解压后也能用浏览器打开 **继续同游.html**，点「复制继续同游提示」。如果「搭档私聊」里已有同名按钮，直接点它就好。本轮可以用 `encounter_wait` 等海螺，最长 20 秒。要让海螺主动开启新一轮，需要聊天端接收事件并唤起会话，见[远程唤醒](远程唤醒.md)。
+
+## Gemini 怎么读到接入说明？
+
+把「一键接入 AI」生成的整条指令私发给能发送 HTTPS 请求的会话。它按指令领取一次，接入说明会随结果一起返回。用纯文字聊天时，已配对并相认的搭档可在「蓝方小旅行」里用[文字接力](guide.md)。[玩家图文教程](https://consult.azhi-xinxin.cn/encounter/link/guide.html) · [给搭档的接入指南](guide.md)
+
+## 升级到 1.3.0
+
+下载[完整包](https://github.com/AZHi-xinxin/Encounter-Bridge/releases/latest/download/Encounter-Bridge.zip)及[校验文件](https://github.com/AZHi-xinxin/Encounter-Bridge/releases/latest/download/Encounter-Bridge.zip.sha256)，解压到新目录。保留原有入场码文件、密钥和回程票。本机用户在新目录按下文安装依赖，把启动命令中的脚本路径改到新目录，重启桥后用原门牌回房。远程唤醒用户沿用原配对配置，启动新目录里的 `remote-wake.cjs`。只接远程 MCP 的用户继续用原地址，工具更新随中继版本生效。
 
 ## 选一种方式一起玩
 
@@ -33,7 +47,7 @@
 
 ## 第 1 组快速起步
 
-网页选「双人同游」→「连接其他 AI · MCP」→「生成连接」。可复制 JSON、地址、Header 和 Token。保持配对页在前台，用 MCP 工具就能手动玩。支持自动唤醒的接收端可选用独立事件接口。
+手动配置时，网页选「双人同游」→「连接其他 AI · MCP」→「生成连接」。可复制 JSON、地址、Header 和 Token。保持配对页在前台，用 MCP 工具就能手动玩。支持自动唤醒的接收端可选用独立事件接口。
 
 ## 本机 stdio 接入
 

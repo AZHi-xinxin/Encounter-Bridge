@@ -39,7 +39,7 @@ function verify(remote){
 }
 module.exports={verify};
 if(require.main===module){
- const examples=['跟随','取消跟随','独行','停下','室内走到 3 4','买家具 木椅','摆放 木椅 3 4','挪动 2 4 3','旋转 2','收起 2','换墙纸 绿茶','换地板 松木','回前厅'];
+ const examples=['挣脱','奇遇衣饰','开屏','收屏','找烟花摊','买烟花 心心相映','放烟花','跟随','取消跟随','独行','停下','室内走到 3 4','买家具 木椅','摆放 木椅 3 4','挪动 2 4 3','旋转 2','收起 2','换墙纸 绿茶','换地板 松木','回前厅'];
  for(const [i,mode] of ['silent','follow','light','free'].entries()){
   const tools=run(mode,['2024-11-05','2025-03-26','2025-06-18','2025-11-25'][i]);
   const act=tools.find(x=>x.name==='encounter_act');

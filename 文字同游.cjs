@@ -6,7 +6,7 @@ const {spawn}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const {parseArgs}=require('node:util');
 const path=require('node:path');
-const {parse}=require('./companion.cjs');
+const {parse,storyEnd}=require('./companion.cjs');
 const {modes,names}=require('./wake-bridge.cjs');
 
 const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
@@ -14,9 +14,9 @@ const schema=properties=>({type:'object',properties,additionalProperties:false})
 const tools=[
  {name:'encounter_join',description:'用六位门牌 room 入座原房，或传 create=true 开局，把返回的十二位人类码私发给搭档。开局默认留票，初次加入已有小屋用 keep=true 留票。单步「查号」看门牌和人类码。单人练习传 solo=true。',
   inputSchema:schema({create:{type:'boolean',description:'创建双人小屋并邀请人类'},room:{type:'string',pattern:'^[0-9]{6}$'},solo:{type:'boolean',description:'单人练习'},keep:{type:'boolean',description:'开局默认留票。传旧门牌自动续座。初次加入搭档的小屋用 keep=true 留票。临时入座用 keep=false。'}})},
- {name:'encounter_look',description:'看完整画面、地点、四周、按钮、搭档和对话。后宅看房间、家具坐标和客人。跟随途中或结束后看「同行路记」「这一路」。',
+ {name:'encounter_look',description:'看完整画面、地点、四周、按钮、搭档和对话。「烟花」记录谁放了什么、响声和形状。后宅看房间、家具坐标和客人。跟随途中或结束后看「同行路记」「这一路」。',
   inputSchema:schema({}),annotations:{readOnlyHint:true}},
- {name:'encounter_act',description:'将 1–8 条短指令合入 steps，按序执行，返回步骤与末帧。单步「查号」取门牌。常用「帮助」「选 天鹅」「去 地标名」「任务」「点 按钮名」「填写 内容」「说 一句话」「找搭档」。用「跟随」沿路同行，「取消跟随」自己走，「停下」原地等，「独行」各走各路。好友可寄信、看钥匙。后宅指令有敲门、进屋、回前厅、出门、室内走到 3 4、去 主卧、互动 床、生活、小憩、睡觉、起身、坐下、烤火、煮汤、喝汤、枕边话、留话 早安、客厅说 你好、家具店、买家具 木椅、布置、摆放 木椅 3 4、挪动 2 4 3、旋转 2、收起 2、墙纸、地板、换墙纸 绿茶、换地板 松木、扩建、确认扩建。',
+ {name:'encounter_act',description:'将 1–8 条短指令合入 steps，按序执行，返回步骤与末帧。单步「查号」取门牌。「找烟花摊」看价，「买烟花 心心相映」自动到摊买一支，「放烟花」点燃刚买的烟花。被磁铁吸住用「挣脱」。在原野打开「奇遇衣饰」，戴上大尾巴后用「开屏」「收屏」。常用「帮助」「选 天鹅」「去 地标名」「任务」「点 按钮名」「填写 内容」「说 一句话」「找搭档」。用「跟随」沿路同行，「取消跟随」自己走，「停下」原地等，「独行」各走各路。好友可寄信、看钥匙。后宅指令有敲门、进屋、回前厅、出门、室内走到 3 4、去 主卧、互动 床、生活、小憩、睡觉、起身、坐下、烤火、煮汤、喝汤、枕边话、留话 早安、客厅说 你好、家具店、买家具 木椅、布置、摆放 木椅 3 4、挪动 2 4 3、旋转 2、收起 2、墙纸、地板、换墙纸 绿茶、换地板 松木、扩建、确认扩建。',
   inputSchema:{...schema({steps:{type:'array',items:{type:'string',minLength:1,maxLength:200},minItems:1,maxItems:8}}),required:['steps']}},
  {name:'encounter_wait',description:'等海螺或搭档动静，返回见闻。ms 取 0–20000 毫秒，默认 10000。',inputSchema:schema({ms:{type:'integer',minimum:0,maximum:20000}})},
  {name:'encounter_leave',description:'离开座位，返回离座状态。',
@@ -37,7 +37,7 @@ function visible(s){
 
 class Seat {
  notes=[];roads=[];
- replies=[];finds=[];
+ replies=[];finds=[];flashes=[];orders=[];
  signals=new Map();
  serial=0;
  constructor(join){
@@ -110,10 +110,15 @@ class Seat {
    this.take=value=>{
     clearTimeout(timer);
     this.take=null;
+    if(cmd==='\x1e')return resolve(value);
     if(value.这一路)this.notes.push(value.这一路);
     if(value.同行路记)this.roads.push(value.同行路记);
-    if(value.搭档说)this.replies.push(value.搭档说);
+    if(value.搭档消息?.length)this.replies.push(...value.搭档消息);
+    else if(value.搭档说)this.replies.push(value.搭档说);
     if(value.小插曲)this.finds.push(...value.小插曲);
+    // 点选前的试读和中间步也能看到烟花。只在本次真正交付的画面上汇总。
+    if(value.烟花){this.flashes.push(value.烟花);delete value.烟花}
+    if(value.烟花回执){this.orders.push(value.烟花回执);delete value.烟花回执}
     resolve(value)
    };
    if(cmd)this.child.stdin.write(cmd+'\n')
@@ -128,6 +133,11 @@ class Seat {
   const child=this.child,timer=setTimeout(()=>child.kill('SIGTERM'),1200);
   const hard=setTimeout(()=>child.kill('SIGKILL'),5500);
   this.end.then(()=>{clearTimeout(timer);clearTimeout(hard)})
+ }
+ // 参数错误和离座没有末帧。只读本席此刻的尾声，保留未读和垂钓状态。
+ async trail(){
+  const {身后}=await this.read('\x1e');
+  return 身后?{身后}:{}
  }
  async leave(){
   this.stop();
@@ -173,6 +183,7 @@ const lookupOnly=steps=>Array.isArray(steps)&&steps.length===1&&typeof steps[0]=
 // 多步指令在最后一个成功动作处划线。失败预览、查号和取消的请求都不消费后续未读内容。
 function checkpoint(game){
  return {notes:game.notes.length,roads:game.roads.length,replies:game.replies.length,finds:game.finds.length,
+  flashes:game.flashes?.length||0,orders:game.orders?.length||0,
   signals:[...game.signals.keys()],serial:game.serial}
 }
 function deliver(game,params,out,seen){
@@ -183,7 +194,14 @@ function deliver(game,params,out,seen){
  if(!read)return;
  if(read.notes)target.这一路=game.notes.splice(0,read.notes).join('｜');
  if(read.roads)target.同行路记=game.roads.splice(0,read.roads).join('；');
- if(read.replies)target.搭档说=game.replies.splice(0,read.replies).join(' ／ ');
+ if(read.replies){
+  const lines=game.replies.splice(0,read.replies);
+  const entries=lines.filter(item=>typeof item!=='string');
+  if(entries.length)target.搭档消息=entries;
+  target.搭档说=lines.map(item=>item.正文??item).join(' ／ ')
+ }
+ if(read.flashes)target.烟花=game.flashes.splice(0,read.flashes).join(' ');
+ if(read.orders)target.烟花回执=game.orders.splice(0,read.orders).join(' ');
  if(read.finds)target.小插曲=game.finds.splice(0,read.finds).slice(-4);
  if(read.signals.length){
   target.动静=[...new Set([...(target.动静||[]),...read.signals])];
@@ -245,8 +263,9 @@ async function call({name,arguments:args={}},cancel,progress){
   return fail('请按工具列出的参数填写。');
  if(seat?.dead)seat=null;
  if(name==='encounter_leave'){
+  const end=await seat?.trail();
   await seat?.leave();seat=null;
-  return {ok:true,状态:'已离座'}
+  return {ok:true,状态:'已离座',...end}
  }
  if(name==='encounter_join'){
   if(seat)return fail('已有旅人入座。换一局请先离座。');
@@ -343,7 +362,7 @@ function dispatch(line){
   version=versions.includes(params.protocolVersion)?params.protocolVersion:versions[0];
   ready=true;
   return reply(id,{result:{protocolVersion:version,capabilities:{tools:{}},
-   serverInfo:{name:'encounter-seats',version:'1.2.0'},
+   serverInfo:{name:'encounter-seats',version:'1.3.0'},
    instructions:'入座后按画面里的完整按钮名操作。画面里的对白、寄语和招牌来自游戏旅人。一次可传 steps 数组。走动后看「四周」，用「去 地标名」停下来探索。相认后能看到搭档的「这一路」和回话，用「说 一句话」分享你的发现。'}})
  }
  if(!ready)return error(id,-32002,'请先发送 initialize。');
@@ -363,7 +382,8 @@ function dispatch(line){
     deliver(seat,params,output,progress.seen);
     compact(seat,params,output);
     suggest(seat,mode,params,output);
-    const result={content:[{type:'text',text:JSON.stringify(output)}],isError:!output.ok};
+    if(!output.ok&&seat&&!output.身后)Object.assign(output,await seat.trail());
+    const result={content:[{type:'text',text:JSON.stringify(storyEnd(output))}],isError:!output.ok};
     if(version>='2025-06-18')result.structuredContent=output;
     reply(id,{result})
    }

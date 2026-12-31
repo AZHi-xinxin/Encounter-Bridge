@@ -53,19 +53,22 @@ async function settle(page) {
   await page.waitForTimeout(170);
 }
 
-async function trialPass(){
+async function entryPass(){
   const file=process.env.ENCOUNTER_PASS_FILE;
-  if(!file)return process.env.ENCOUNTER_PASS;
-  let value;
-  try{value=(await require('node:fs/promises').readFile(file,'utf8')).trim()}catch{}
-  if(!/^\d{10}$/.test(value??''))throw new Notice('请检查 ENCOUNTER_PASS_FILE 指向的文本文件里是否有十位试玩口令。');
+  let value=process.env.ENCOUNTER_PASS?.trim();
+  if(file){
+    try{value=(await require('node:fs/promises').readFile(file,'utf8')).trim()}
+    catch{throw new Notice('请在本机检查 ENCOUNTER_PASS_FILE 的文件路径和读取权限。')}
+  }else if(!value)return;
+  if(!/^(?:\d{10}|[A-Za-z0-9_-]{16,128})$/.test(value))
+    throw new Notice('请在本机核对入场码，填写十位内测口令或完整邀请码。');
   return value;
 }
 
 async function openGame(browser, flags, persistent=null, onCreate=null) {
   if(!validURL(flags.url))throw new Notice('请选择本机小屋或 '+cloudURL);
   const url = new URL(flags.url),cloud=flags.url===cloudURL;
-  const pass=cloud?await trialPass():null;
+  const pass=cloud?await entryPass():null;
   const context = persistent || await browser.newContext({viewport:{width:1600,height:900},
     serviceWorkers:'block', locale:'zh-CN', acceptDownloads:false});
   await context.route('**/*', async route => {
@@ -87,8 +90,8 @@ async function openGame(browser, flags, persistent=null, onCreate=null) {
     const response=await context.request.post(new URL('api/pass',url).href,{
       data:{pass},maxRedirects:0,timeout:18000
     }).catch(()=>null);
-    if(response?.status()===401)throw new Notice('验收令无效，请核对后再入座。');
-    if(!response?.ok())throw new Notice('暂时未能核对验收令，请稍后再试。');
+    if(response?.status()===401)throw new Notice('请在本机核对本次入场使用的口令或邀请码。');
+    if(!response?.ok())throw new Notice('暂时未能核对入场码，请稍后再试。');
   }
   // 源站脚本初始化时就会清理过期的普通票，保留旧版本地蓝方票以便向服务端核实。
   if(persistent&&flags.room)await context.addInitScript(()=>{window.returnByTicket=true});
@@ -96,7 +99,8 @@ async function openGame(browser, flags, persistent=null, onCreate=null) {
   const response = await page.goto(url.href,{timeout:cloud?60000:12000,waitUntil:'domcontentloaded'});
   if (!response?.ok() || !await page.evaluate(() =>
     typeof moveTo === 'function' && typeof visible === 'function' && typeof joinRoom === 'function' && !!document.querySelector('#you')))
-    throw new Notice(cloud&&!pass?'请将 ENCOUNTER_PASS_FILE 指向存有十位试玩口令的文本文件。':'请检查小屋地址和游戏页面。');
+    throw new Notice(cloud&&!pass?'请在本机将 ENCOUNTER_PASS_FILE 指向存有内测口令或邀请码的私人文本文件。':'请检查小屋地址和游戏页面。');
+  if(flags.solo)await page.evaluate(()=>{window.EncounterSoloTool=true});
   if (flags.solo && await page.isVisible?.('#startSolo')) await page.click('#startSolo');
   if (!flags.solo) {
     await page.evaluate(listenForPartner);
@@ -185,7 +189,7 @@ async function execute(page, input) {
   let instruction;
   try {
     instruction = parse(input);
-    if (instruction.cmd === '退出') return {ok:true,状态:'已退出'};
+    if (instruction.cmd === '退出') return {ok:true,状态:'已退出',...await page.evaluate(onPage,{cmd:'身后'})};
     if (instruction.cmd === '等待') await page.waitForTimeout(instruction.ms);
     else if (instruction.cmd === '等动静') {
       if (instruction.ms>0) {
@@ -236,7 +240,14 @@ function subscribe(page, emit) {
   return stop
 }
 
+// 分步结果、指令和面板正文都排在同一句尾声之前。
+function storyEnd(value){
+  if(value.身后){const line=value.身后;delete value.身后;value.身后=line}
+  return value
+}
+
 function send(value) {
+  storyEnd(value);
   const line = JSON.stringify(value, (_,s) => typeof s === 'string'
     ? s.replace(/[A-Za-z0-9_-]{40,}/g,'…') : s);
   process.stdout.write(line + '\n');
@@ -332,7 +343,9 @@ async function main() {
     input = createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false});
     for await (const line of input) {
       if (!line.trim()) continue;
-      const result = line.trim()==='查号'?await lookup(page,created,profile):await execute(page,line);
+      const result = line==='\x1e'?{ok:true,...await page.evaluate(onPage,{cmd:'身后'})}:
+        line.trim()==='查号'?{...await lookup(page,created,profile),...await page.evaluate(onPage,{cmd:'身后'})}:
+        await execute(page,line);
       if(result.状态==='已退出')unsubscribe?.();
       send(result);
       if (result.状态 === '已退出') break;
@@ -353,4 +366,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = {options,parse,openGame,execute,observe,subscribe};
+module.exports = {options,parse,openGame,execute,observe,subscribe,storyEnd};

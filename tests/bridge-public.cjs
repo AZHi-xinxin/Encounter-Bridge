@@ -141,9 +141,10 @@ function receipts(){
 function unread(){
  const {checkpoint,deliver}=require('../文字同游.cjs');
  const bell=new Bell(()=>{}, {now:()=>0,setTimeout:()=>1,clearTimeout(){}},'free');
- const game={notes:[],roads:[],replies:[],finds:[],signals:new Map(),serial:0};
+ const game={notes:[],roads:[],replies:[],finds:[],flashes:[],orders:[],signals:new Map(),serial:0};
  function arrival(n){
   game.notes.push('见闻'+n);game.roads.push('路记'+n);game.replies.push('对白'+n);game.finds.push('拾取'+n);
+  game.flashes.push('看见'+n);game.orders.push('点燃'+n);
   game.serial=n;game.signals.set('海螺',n);bell.add(['海螺'],n)
  }
  function receive(name,args,data,seen){
@@ -165,6 +166,7 @@ function unread(){
   assert.deepEqual(game,unchanged);assert.equal(bell.pending.get('海螺')?.seq,1)
  }
  const check=(row,i)=>{
+  assert.deepEqual([row.烟花,row.烟花回执],['看见'+i,'点燃'+i]);
   assert.deepEqual([row.这一路,row.同行路记,row.搭档说,...row.小插曲,row.批次,...row.动静],
    ['见闻'+i,'路记'+i,'对白'+i,'拾取'+i,i,'海螺'])
  };
